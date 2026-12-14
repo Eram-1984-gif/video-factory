@@ -1,0 +1,56 @@
+name: Ежедневный шортс — Весёлая Полянка
+
+on:
+  schedule:
+    - cron: "0 11 * * *"   # 14:00 МСК
+  workflow_dispatch:        # ручной запуск из вкладки Actions
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GEMINI_KEY: ${{ secrets.GEMINI_KEY }}
+      PIXABAY_KEY: ${{ secrets.PIXABAY_KEY }}
+      YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+      YT_TOKEN_FUNNY: ${{ secrets.YT_TOKEN_FUNNY }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Проверка секретов
+        run: |
+          if [ -z "$GEMINI_KEY" ] || [ -z "$PIXABAY_KEY" ] || [ -z "$YT_TOKEN_FUNNY" ]; then
+            echo "::warning::Секреты не настроены — пропускаем запуск"
+            exit 0
+          fi
+
+      - name: Зависимости
+        run: pip install -r requirements.txt
+
+      - name: Генерация и публикация
+        run: python -m pipeline.run_daily funny
+
+      - name: Сохраняем ролик в артефакты (7 дней)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: funny-video
+          path: output/**/*.mp4
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Коммитим обновлённый банк тем
+        if: always()
+        run: |
+          git config user.name "video-factory-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add channels/*.json
+          git diff --cached --quiet || git commit -m "topics: funny update [skip ci]"
+          git push
