@@ -46,11 +46,17 @@ def render(clips, audio_path, srt_path, out_path, aspect="9:16",
             f"[{k}:v]scale={W}:{H}:force_original_aspect_ratio=increase,"
             f"crop={W}:{H},fps=30,setsar=1,format=yuv420p[v{k}]")
     concat_in = "".join(f"[v{k}]" for k in range(len(segs)))
-    style = ("FontName=Arial,FontSize=14,PrimaryColour=&HFFFFFF,"
-             "OutlineColour=&H90000000,BorderStyle=1,Outline=2,Shadow=0,"
-             "Alignment=2,MarginV=" + ("220" if aspect == "9:16" else "90"))
     parts.append(f"{concat_in}concat=n={len(segs)}:v=1:a=0[cv]")
-    parts.append(f"[cv]subtitles='{srt_name}':force_style='{style}'[vout]")
+    # Субтитры только если файл не пустой
+    srt_abs = os.path.join(out_dir, srt_name)
+    if os.path.exists(srt_abs) and os.path.getsize(srt_abs) > 10:
+        style = ("FontName=Arial,FontSize=14,PrimaryColour=&HFFFFFF,"
+                 "OutlineColour=&H90000000,BorderStyle=1,Outline=2,Shadow=0,"
+                 "Alignment=2,MarginV=" + ("220" if aspect == "9:16" else "90"))
+        parts.append(f"[cv]subtitles='{srt_name}':force_style='{style}'[vout]")
+    else:
+        log("Субтитры пустые — собираем без них")
+        parts.append("[cv]null[vout]")
     cmd += ["-filter_complex", ";".join(parts),
             "-map", "[vout]", "-map", f"{len(segs)}:a",
             "-af", "loudnorm=I=-16:TP=-1.5:LRA=11",

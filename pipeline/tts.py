@@ -10,7 +10,7 @@ def synthesize(text, audio_path, srt_path, voice=VOICE, attempts=5, log=print):
     last = None
     for i in range(1, attempts + 1):
         try:
-            comm = edge_tts.Communicate(text, voice)
+            comm = edge_tts.Communicate(text, voice, boundary="WordBoundary")
             sub = edge_tts.SubMaker()
             with open(audio_path, "wb") as f:
                 for chunk in comm.stream_sync():
