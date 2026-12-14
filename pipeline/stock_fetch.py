@@ -12,11 +12,22 @@ _STATIC_URL = ("https://johnvansickle.com/ffmpeg/releases/"
 
 
 def _ensure_ffmpeg():
-    """Возвращает (ffmpeg, ffprobe). Если их нет в системе (серверы CI),
-    качает статическую сборку в ~/.cache/video-factory."""
+    """Возвращает (ffmpeg, ffprobe). Порядок: система → ffmpeg из
+    MoneyPrinterTurbo (Windows) → статическая сборка в ~/.cache (Linux/CI)."""
     ff, fp = shutil.which("ffmpeg"), shutil.which("ffprobe")
     if ff and fp:
         return ff, fp
+    if os.name == "nt":
+        # ffmpeg из комплекта MoneyPrinterTurbo (лежит рядом с репо)
+        mpt_tools = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.dirname(
+                os.path.abspath(__file__)))),
+            "MoneyPrinterTurbo", "tools")
+        ff = os.path.join(mpt_tools, "ffmpeg.exe")
+        fp = os.path.join(mpt_tools, "ffprobe.exe")
+        if os.path.exists(ff) and os.path.exists(fp):
+            return ff, fp
+        raise RuntimeError("ffmpeg не найден ни в системе, ни в MoneyPrinterTurbo")
     cache = os.path.join(os.path.expanduser("~"), ".cache", "video-factory")
     for root, _, files in os.walk(cache):
         if "ffmpeg" in files and "ffprobe" in files:

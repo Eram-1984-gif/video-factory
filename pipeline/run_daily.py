@@ -102,6 +102,8 @@ def make_video(ch, topic, kind, work_dir):
     srt = os.path.join(work_dir, f"subs_{kind}.srt")
     tts.synthesize(script, audio, srt, log=log)
     audio_dur = stock_fetch.clip_duration(audio)
+    if audio_dur <= 1:
+        raise RuntimeError(f"Не удалось определить длительность озвучки ({audio})")
     need = audio_dur + 3
     mats_dir = os.path.join(work_dir, f"mats_{kind}")
     # Проход 1: СТРОГО по теме — Gemini даёт английские фразы и обязательные
