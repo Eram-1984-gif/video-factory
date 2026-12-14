@@ -7,8 +7,46 @@ UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.3
                     "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"}
 MIN_BRIGHTNESS = 45  # средняя яркость кадра 0-255; ниже — почти чёрное видео
 
-FFMPEG = shutil.which("ffmpeg") or "ffmpeg"
-FFPROBE = shutil.which("ffprobe") or "ffprobe"
+_STATIC_URL = ("https://johnvansickle.com/ffmpeg/releases/"
+               "ffmpeg-release-amd64-static.tar.xz")
+
+
+def _ensure_ffmpeg():
+    """Возвращает (ffmpeg, ffprobe). Если их нет в системе (серверы CI),
+    качает статическую сборку в ~/.cache/video-factory."""
+    ff, fp = shutil.which("ffmpeg"), shutil.which("ffprobe")
+    if ff and fp:
+        return ff, fp
+    cache = os.path.join(os.path.expanduser("~"), ".cache", "video-factory")
+    for root, _, files in os.walk(cache):
+        if "ffmpeg" in files and "ffprobe" in files:
+            return os.path.join(root, "ffmpeg"), os.path.join(root, "ffprobe")
+    os.makedirs(cache, exist_ok=True)
+    arc = os.path.join(cache, "ffmpeg.tar.xz")
+    print("ffmpeg не найден — качаю статическую сборку (~40 МБ)...", flush=True)
+    _download(_STATIC_URL, arc)
+    import tarfile
+    with tarfile.open(arc) as t:
+        t.extractall(cache, filter="data")
+    os.remove(arc)
+    for root, _, files in os.walk(cache):
+        if "ffmpeg" in files and "ffprobe" in files:
+            ff = os.path.join(root, "ffmpeg")
+            fp = os.path.join(root, "ffprobe")
+            os.chmod(ff, 0o755)
+            os.chmod(fp, 0o755)
+            return ff, fp
+    raise RuntimeError("Не удалось получить ffmpeg")
+
+
+FFMPEG, FFPROBE = None, None
+
+
+def _bins():
+    global FFMPEG, FFPROBE
+    if not FFMPEG:
+        FFMPEG, FFPROBE = _ensure_ffmpeg()
+    return FFMPEG, FFPROBE
 
 
 def _get_json(url, tries=4):
@@ -46,8 +84,9 @@ def _brightness(path):
     """Средняя яркость кадра из конца клипа. None — не удалось измерить."""
     import re as _re
     try:
+        ffmpeg, _ = _bins()
         r = subprocess.run(
-            [FFMPEG, "-v", "info", "-sseof", "-2", "-i", path,
+            [ffmpeg, "-v", "info", "-sseof", "-2", "-i", path,
              "-frames:v", "1", "-vf", "signalstats,metadata=print",
              "-f", "null", "-"],
             capture_output=True, text=True, encoding="utf-8",
@@ -61,9 +100,10 @@ def _brightness(path):
 
 
 def clip_duration(path):
+    ffmpeg, ffprobe = _bins()
     # Способ 1: ffprobe
     try:
-        r = subprocess.run([FFPROBE, "-v", "error", "-show_entries",
+        r = subprocess.run([ffprobe, "-v", "error", "-show_entries",
                             "format=duration", "-of", "csv=p=0", path],
                            capture_output=True, text=True, timeout=30)
         val = r.stdout.strip()
@@ -74,7 +114,7 @@ def clip_duration(path):
     # Способ 2: парсим "Duration: HH:MM:SS.xx" из stderr ffmpeg
     try:
         import re as _re
-        r = subprocess.run([FFMPEG, "-i", path],
+        r = subprocess.run([ffmpeg, "-i", path],
                            capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=30)
         m = _re.search(r"Duration: (\d+):(\d+):([\d.]+)", r.stderr or "")
@@ -95,7 +135,7 @@ def fetch_clips(queries, tag_words, need_seconds, dest_dir, aspect="9:16",
     tag_words = [w.lower() for w in tag_words]
     want_portrait = aspect == "9:16"
     seen_ids = set()
-    picked = []
+    picked = []  # (orientation_score, height, duration, url, vid, tags)
 
     for q in queries:
         url = (f"https://pixabay.com/api/videos/?key={key}"

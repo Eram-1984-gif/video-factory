@@ -33,9 +33,9 @@ def _call(prompt, json_mode=False, tries=3):
 def make_script(subject, style, kind="shorts"):
     """Текст озвучки. shorts ≈ 50-55 сек, long ≈ 2,5-3 мин."""
     if kind == "shorts":
-        words, seconds = "110-120 слов", "50-55 секунд"
+        words, seconds, min_words = "110-120 слов", "50-55 секунд", 60
     else:
-        words, seconds = "250-280 слов", "около 3 минут"
+        words, seconds, min_words = "250-280 слов", "около 3 минут", 180
     prompt = (
         f"{style}\n"
         f"Тема видео: «{subject}».\n"
@@ -43,10 +43,19 @@ def make_script(subject, style, kind="shorts"):
         "Правила: разговорный живой русский язык; сразу интрига в первом предложении; "
         "без приветствий и «в этом видео»; без markdown, цифр пиши словами где уместно; "
         "только чистый текст озвучки, без пояснений и заголовков.")
-    text = _call(prompt).strip()
-    for junk in ("```", "**", "##"):
-        text = text.replace(junk, "")
-    return text.strip()
+    best = ""
+    for _ in range(3):  # Gemini иногда отвечает парой слов — переспрашиваем
+        text = _call(prompt).strip()
+        for junk in ("```", "**", "##"):
+            text = text.replace(junk, "")
+        text = text.strip()
+        if len(text.split()) > len(best.split()):
+            best = text
+        if len(text.split()) >= min_words:
+            return text
+    if best:
+        return best
+    raise RuntimeError("Gemini не смог написать сценарий")
 
 
 def make_metadata(subject, channel_name, style_desc, fallback):

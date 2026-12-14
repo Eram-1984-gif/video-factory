@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """Озвучка через edge-tts с субтитрами (SubMaker) и ретраями."""
-import time
+import os, time
 
 VOICE = "ru-RU-SvetlanaNeural"
 
@@ -20,6 +20,8 @@ def synthesize(text, audio_path, srt_path, voice=VOICE, attempts=5, log=print):
                         sub.feed(chunk)
             with open(srt_path, "w", encoding="utf-8") as f:
                 f.write(sub.get_srt())
+            if not os.path.exists(audio_path) or os.path.getsize(audio_path) < 20000:
+                raise RuntimeError("файл озвучки подозрительно маленький")
             log(f"TTS: озвучка готова ({voice})")
             return
         except Exception as e:

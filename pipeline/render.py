@@ -1,10 +1,9 @@
 # -*- coding: utf-8 -*-
-"""Сборка ролика: клипы → нарезка под озвучку → склейка → субтитры → звук."""
+"""Сборка ролика: клипы → нарезка под озвучку → склейка → субтитры → звук.
+Один вызов ffmpeg, жёсткие склейки (для shorts это норм), субтитры слово-за-словом."""
 import os, random, subprocess
 
 from . import stock_fetch
-
-FFMPEG = stock_fetch.FFMPEG
 
 SIZES = {"9:16": (1080, 1920), "16:9": (1920, 1080)}
 
@@ -16,10 +15,11 @@ def render(clips, audio_path, srt_path, out_path, aspect="9:16",
     if total <= 1:
         raise RuntimeError("Не удалось определить длительность озвучки")
 
+    # План нарезки: равные куски 3-4.5с, клипы повторяются с разными стартами
     durs = [max(stock_fetch.clip_duration(c), 1.0) for c in clips]
     order = list(range(len(clips)))
     random.shuffle(order)
-    segs = []
+    segs = []  # (clip_index, start, length)
     covered, i = 0.0, 0
     while covered < total:
         ci = order[i % len(order)]
@@ -33,9 +33,12 @@ def render(clips, audio_path, srt_path, out_path, aspect="9:16",
 
     out_dir = os.path.dirname(os.path.abspath(out_path))
     os.makedirs(out_dir, exist_ok=True)
+    # Субтитры: работаем из папки ролика относительными путями —
+    # так ffmpeg-фильтр не путается в Windows-путях с двоеточиями
     srt_name = os.path.basename(srt_path)
+    ffmpeg, _ = stock_fetch._bins()
 
-    cmd = [FFMPEG, "-y", "-v", "error"]
+    cmd = [ffmpeg, "-y", "-v", "error"]
     for ci, start, seg in segs:
         cmd += ["-ss", f"{start:.2f}", "-t", f"{seg:.2f}", "-i", clips[ci]]
     cmd += ["-i", audio_path]
