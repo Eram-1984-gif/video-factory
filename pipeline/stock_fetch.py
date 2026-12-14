@@ -61,13 +61,28 @@ def _brightness(path):
 
 
 def clip_duration(path):
+    # Способ 1: ffprobe
     try:
         r = subprocess.run([FFPROBE, "-v", "error", "-show_entries",
                             "format=duration", "-of", "csv=p=0", path],
                            capture_output=True, text=True, timeout=30)
-        return float(r.stdout.strip())
+        val = r.stdout.strip()
+        if val and val != "N/A":
+            return float(val)
     except Exception:
-        return 0.0
+        pass
+    # Способ 2: парсим "Duration: HH:MM:SS.xx" из stderr ffmpeg
+    try:
+        import re as _re
+        r = subprocess.run([FFMPEG, "-i", path],
+                           capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=30)
+        m = _re.search(r"Duration: (\d+):(\d+):([\d.]+)", r.stderr or "")
+        if m:
+            return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+    except Exception:
+        pass
+    return 0.0
 
 
 def fetch_clips(queries, tag_words, need_seconds, dest_dir, aspect="9:16",
