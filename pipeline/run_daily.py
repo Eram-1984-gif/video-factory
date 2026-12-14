@@ -1,0 +1,189 @@
+# -*- coding: utf-8 -*-
+"""Оркестратор дневной публикации. Запуск:
+   python -m pipeline.run_daily funny          — Полянка (Shorts)
+   python -m pipeline.run_daily facts          — Интересно Знать (Shorts + 16:9)
+   флаги: --dry (тема), --test (рендер без загрузки и без отметки),
+          --no-long (пропустить длинную версию)"""
+import argparse, datetime, json, os, sys
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(BASE)
+
+from pipeline import gemini, render, stock_fetch, tts, trend_scout, youtube
+
+CHANNELS = {
+    "funny": {
+        "name": "Весёлая Полянка",
+        "topics": os.path.join(ROOT, "channels", "funny_topics.json"),
+        "token_env": "YT_TOKEN_FUNNY",
+        "category_id": "23",
+        "long": False,
+        "scout": True,
+        "script_style": (
+            "Ты — сценарист юмористического канала про животных. Пиши весело, "
+            "с лёгкой иронией, факты подавай как забавные открытия."),
+        "style_desc": "юмористического, про животных,",
+        "fallback_tags": ["смешные животные", "приколы с животными",
+                          "funny animals", "юмор", "животные", "питомцы",
+                          "веселая полянка"],
+        "fallback_meta": lambda s: {
+            "title": s + " 😹",
+            "description": (f"{s} — смотри до конца, будет смешно!\n\n"
+                            "Подписывайся на «Весёлую Полянку» — новые приколы "
+                            "про животных каждый день."),
+            "hashtags": "#животные #приколы #смешныеживотные #коты #юмор #funnyanimals",
+            "tags": []},
+        "terms": {
+            "cats": "funny cats, cats playing, cute kitten, cat jumping, cat sleeping",
+            "dogs": "funny dogs, dog playing, cute puppy, husky dog, happy dog",
+            "rodents": "hamster eating, cute hamster, guinea pig, ferret playing, pet rat",
+            "birds": "funny parrot, parrot talking, owl close up, penguin, duck",
+            "wild": "raccoon, otter playing, panda, red fox, capybara, squirrel, hedgehog, meerkat",
+            "farm": "funny goat, pig farm, horse, cow meadow, chicken"},
+        "tags": {
+            "cats": ["cat", "kitten"],
+            "dogs": ["dog", "puppy"],
+            "rodents": ["hamster", "guinea pig", "ferret", "rat", "mouse"],
+            "birds": ["parrot", "owl", "penguin", "duck", "crow", "bird"],
+            "wild": ["raccoon", "otter", "panda", "fox", "capybara", "squirrel",
+                     "hedgehog", "meerkat", "sloth", "koala", "seal", "octopus"],
+            "farm": ["goat", "pig", "horse", "cow", "chicken"]},
+    },
+    "facts": {
+        "name": "Интересно Знать!",
+        "topics": os.path.join(ROOT, "channels", "facts_topics.json"),
+        "token_env": "YT_TOKEN_FACTS",
+        "category_id": "27",
+        "long": True,
+        "scout": False,
+        "script_style": (
+            "Ты — сценарист познавательного канала. Пиши увлекательно, "
+            "факты точные, подача — как захватывающая история."),
+        "style_desc": "познавательного, короткие интересные факты,",
+        "fallback_tags": ["интересные факты", "факты", "познавательно",
+                          "удивительные факты", "топ фактов", "наука",
+                          "интересно знать"],
+        "fallback_meta": lambda s: {
+            "title": s + " 🤯",
+            "description": (f"{s} — смотри до конца, последний факт удивит!\n\n"
+                            "Подписывайся на «Интересно Знать!» — новые факты "
+                            "каждый день."),
+            "hashtags": "#факты #интересно #познавательно #топфакты #наука #удивительно",
+            "tags": []},
+        "terms": {
+            "animals": "wildlife, wild animals, animal close up, nature, animal world",
+            "space": "space, galaxy, nebula, planet earth from space, stars, astronaut",
+            "science": "science laboratory, microscope, human brain, dna, physics experiment",
+            "money": "money, coins, business, shopping, finance, city life",
+            "history": "ancient history, old castle, museum artifacts, vintage, historical"},
+        "tags": {
+            "animals": ["animal", "wildlife", "insect", "bird", "fish", "mammal"],
+            "space": ["space", "galaxy", "star", "planet", "nebula", "universe",
+                      "astronaut", "moon"],
+            "science": ["science", "laboratory", "microscope", "brain", "dna",
+                        "research", "chemistry", "physics"],
+            "money": ["money", "coin", "business", "finance", "shopping"],
+            "history": ["history", "ancient", "castle", "museum", "vintage",
+                        "historical", "monument"]},
+    },
+}
+
+
+def log(msg):
+    print(f"[{datetime.datetime.now():%Y-%m-%d %H:%M:%S}] {msg}", flush=True)
+
+
+def make_video(ch, topic, kind, work_dir):
+    """Сценарий → озвучка → клипы → рендер. Возвращает путь к mp4."""
+    aspect = "9:16" if kind == "shorts" else "16:9"
+    script = gemini.make_script(topic["subject"], ch["script_style"], kind)
+    log(f"Сценарий {kind}: {len(script.split())} слов")
+    audio = os.path.join(work_dir, f"voice_{kind}.mp3")
+    srt = os.path.join(work_dir, f"subs_{kind}.srt")
+    tts.synthesize(script, audio, srt, log=log)
+    audio_dur = stock_fetch.clip_duration(audio)
+    terms = ch["terms"].get(topic["category"], "")
+    tag_words = ch["tags"].get(topic["category"], [])
+    mats = stock_fetch.fetch_clips(
+        [t.strip() for t in terms.split(",")], tag_words,
+        audio_dur + 3, os.path.join(work_dir, f"mats_{kind}"),
+        aspect=aspect, log=log)
+    out = os.path.join(work_dir, f"final_{kind}.mp4")
+    render.render(mats, audio, srt, out, aspect=aspect,
+                  audio_duration=audio_dur, log=log)
+    return out
+
+
+def run(channel, dry=False, test=False, no_long=False):
+    ch = CHANNELS[channel]
+    data = json.load(open(ch["topics"], encoding="utf-8"))
+
+    yt = None
+    if ch["scout"] and not dry and not test:
+        yt = youtube.get_service(ch["token_env"])
+        data = trend_scout.reorder_topics(data, yt, log=log)
+
+    topic = next((t for t in data["topics"] if not t.get("used")), None)
+    if not topic:
+        log("Банк тем пуст — пора добавить новые!")
+        return
+    log(f"Тема: [{topic['category']}] {topic['subject']}")
+    if dry:
+        return
+
+    stamp = f"{datetime.datetime.now():%Y%m%d_%H%M}"
+    work_dir = os.path.join(ROOT, "output", f"{stamp}_{topic['id']}")
+    os.makedirs(work_dir, exist_ok=True)
+
+    meta = gemini.make_metadata(topic["subject"], ch["name"], ch["style_desc"],
+                                ch["fallback_meta"])
+    json.dump({"meta": meta}, open(os.path.join(work_dir, "metadata.json"), "w",
+                                  encoding="utf-8"), ensure_ascii=False, indent=2)
+    log(f"Название: {meta['title']}")
+
+    urls = {}
+    shorts = make_video(ch, topic, "shorts", work_dir)
+    if not test:
+        vid = youtube.upload(shorts, meta, ch["token_env"], ch["category_id"],
+                             extra_tags=ch["fallback_tags"], log=log)
+        urls["shorts"] = f"https://youtu.be/{vid}"
+    else:
+        vid = None
+        log("ТЕСТОВЫЙ РЕЖИМ: на YouTube не загружаем")
+
+    if ch["long"] and not no_long:
+        meta_long = dict(meta)
+        meta_long["hashtags"] = " ".join(
+            h for h in meta.get("hashtags", "").split() if h.lower() != "#shorts")
+        try:
+            full = make_video(ch, topic, "long", work_dir)
+            if not test:
+                vid2 = youtube.upload(full, meta_long, ch["token_env"],
+                                      ch["category_id"],
+                                      extra_tags=ch["fallback_tags"], log=log)
+                urls["long"] = f"https://youtu.be/{vid2}"
+        except Exception as e:
+            log(f"Длинная версия не удалась (шортс уже готов): {e}")
+
+    if not test:
+        topic["used"] = True
+        topic["used_at"] = f"{datetime.datetime.now():%Y-%m-%d %H:%M}"
+        if vid:
+            topic["video_id"] = vid
+        json.dump(data, open(ch["topics"], "w", encoding="utf-8"),
+                  ensure_ascii=False, indent=2)
+    log("Готово: " + ("; ".join(f"{k}: {v}" for k, v in urls.items()) or "тест"))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("channel", choices=list(CHANNELS))
+    ap.add_argument("--dry", action="store_true")
+    ap.add_argument("--test", action="store_true")
+    ap.add_argument("--no-long", action="store_true")
+    a = ap.parse_args()
+    run(a.channel, dry=a.dry, test=a.test, no_long=a.no_long)
+
+
+if __name__ == "__main__":
+    main()
