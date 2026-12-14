@@ -151,8 +151,12 @@ def fetch_clips(queries, tag_words, need_seconds, dest_dir, aspect="9:16",
                 continue
             seen_ids.add(vid)
             tags = (hit.get("tags") or "").lower()
-            if tag_words and not any(w in tags for w in tag_words):
-                continue
+            if tag_words:
+                import re as _re
+                # Совпадение по целому слову: 'ant' ≠ 'elephant'
+                if not any(_re.search(r"\b" + _re.escape(w) + r"\b", tags)
+                           for w in tag_words):
+                    continue
             dur = hit.get("duration", 0)
             if not isinstance(dur, (int, float)) or dur < 3:
                 continue

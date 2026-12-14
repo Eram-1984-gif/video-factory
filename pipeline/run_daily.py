@@ -102,12 +102,38 @@ def make_video(ch, topic, kind, work_dir):
     srt = os.path.join(work_dir, f"subs_{kind}.srt")
     tts.synthesize(script, audio, srt, log=log)
     audio_dur = stock_fetch.clip_duration(audio)
-    terms = ch["terms"].get(topic["category"], "")
-    tag_words = ch["tags"].get(topic["category"], [])
-    mats = stock_fetch.fetch_clips(
-        [t.strip() for t in terms.split(",")], tag_words,
-        audio_dur + 3, os.path.join(work_dir, f"mats_{kind}"),
-        aspect=aspect, log=log)
+    need = audio_dur + 3
+    mats_dir = os.path.join(work_dir, f"mats_{kind}")
+    # Проход 1: СТРОГО по теме — Gemini даёт английские фразы и обязательные
+    # теги (осьминоги → только octopus, бабочки и люди не пройдут)
+    qs, must = gemini.make_visual_queries(topic["subject"], log=log)
+    mats = []
+    if qs and must:
+        log(f"Визуал по теме: {qs} | обязательные теги: {must}")
+        try:
+            mats = stock_fetch.fetch_clips(qs, must, need, mats_dir,
+                                           aspect=aspect, log=log)
+        except Exception as e:
+            log(f"Строгий подбор не дал клипов: {e}")
+            mats = []
+    # Проход 2: если тематических мало — добираем категорийными запросами
+    if len(mats) < 4:
+        terms = ch["terms"].get(topic["category"], "")
+        tag_words = ch["tags"].get(topic["category"], [])
+        log(f"Тематических клипов мало ({len(mats)}), добираю категорией...")
+        try:
+            extra = stock_fetch.fetch_clips(
+                [t.strip() for t in terms.split(",")], tag_words,
+                need, mats_dir, aspect=aspect, log=log)
+            seen = {os.path.basename(m) for m in mats}
+            mats += [m for m in extra if os.path.basename(m) not in seen]
+        except Exception as e:
+            if not mats:
+                raise
+            log(f"Добор не удался, собираю из тематических: {e}")
+    if not mats:
+        raise RuntimeError("Не удалось скачать ни одного клипа")
+    log(f"Итого клипов для монтажа: {len(mats)}")
     out = os.path.join(work_dir, f"final_{kind}.mp4")
     render.render(mats, audio, srt, out, aspect=aspect,
                   audio_duration=audio_dur, log=log)

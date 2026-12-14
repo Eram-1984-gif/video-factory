@@ -58,6 +58,36 @@ def make_script(subject, style, kind="shorts"):
     raise RuntimeError("Gemini не смог написать сценарий")
 
 
+def make_visual_queries(subject, log=print):
+    """Английские поисковые фразы и обязательные теги для стоковых клипов
+    СТРОГО по теме ролика (осьминоги → octopus, а не 'wildlife')."""
+    prompt = (
+        f"Тема русскоязычного видео: «{subject}».\n"
+        "Нужно подобрать видеоклипы на стоке Pixabay строго про главный объект "
+        "темы (конкретное животное/объект, а не общая категория). "
+        "Ответь строго JSON без markdown:\n"
+        '{"queries": ["3-5 английских поисковых фраз из 1-3 слов про главный '
+        'объект темы"], "must_tags": ["1-3 главных английских существительных '
+        'в единственном числе, которые обязаны быть в тегах подходящего клипа"]}\n'
+        "Пример для темы про осьминогов: "
+        '{"queries": ["octopus", "octopus underwater", "octopus tentacles"], '
+        '"must_tags": ["octopus"]}\n'
+        "Пример для темы про кошек: "
+        '{"queries": ["cat", "funny cat", "kitten playing"], '
+        '"must_tags": ["cat", "kitten"]}')
+    try:
+        data = json.loads(_call(prompt, json_mode=True))
+        qs = [q.strip() for q in data.get("queries", [])
+              if isinstance(q, str) and q.strip()]
+        ts = [t.strip().lower() for t in data.get("must_tags", [])
+              if isinstance(t, str) and t.strip()]
+        if qs and ts:
+            return qs[:5], ts[:3]
+    except Exception as e:
+        log(f"Gemini визуальные запросы не удались: {e}")
+    return [], []
+
+
 def make_metadata(subject, channel_name, style_desc, fallback):
     """JSON: title/description/hashtags/tags. При сбое — fallback-шаблон."""
     prompt = (
