@@ -2,7 +2,7 @@ name: Ежедневный шортс — Весёлая Полянка
 
 on:
   schedule:
-    - cron: "0 11 * * *"   # 14:00 МСК
+    - cron: "7 11 * * *"   # 14:00 МСК
   workflow_dispatch:        # ручной запуск из вкладки Actions
 
 permissions:
