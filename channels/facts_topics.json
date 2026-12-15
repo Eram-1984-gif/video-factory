@@ -54,7 +54,9 @@
       "id": "anim-007",
       "category": "animals",
       "subject": "5 животных, которые умеют пользоваться инструментами",
-      "used": false
+      "used": true,
+      "used_at": "2026-12-15 13:27",
+      "video_id": "BNubb7zt5KQ"
     },
     {
       "id": "anim-008",
