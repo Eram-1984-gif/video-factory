@@ -7,13 +7,23 @@ UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.3
                     "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"}
 MIN_BRIGHTNESS = 45  # средняя яркость кадра 0-255; ниже — почти чёрное видео
 
-_STATIC_URL = ("https://johnvansickle.com/ffmpeg/releases/"
-               "ffmpeg-release-amd64-static.tar.xz")
+_STATIC_URLS = [
+    "https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz",
+    "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz",
+]
+
+
+def _search_cache(cache):
+    for root, _, files in os.walk(cache):
+        if "ffmpeg" in files and "ffprobe" in files:
+            return os.path.join(root, "ffmpeg"), os.path.join(root, "ffprobe")
+    return None
 
 
 def _ensure_ffmpeg():
     """Возвращает (ffmpeg, ffprobe). Порядок: система → ffmpeg из
-    MoneyPrinterTurbo (Windows) → статическая сборка в ~/.cache (Linux/CI)."""
+    MoneyPrinterTurbo (Windows) → статическая сборка в ~/.cache (Linux/CI)
+    → установка через apt (на GitHub runners есть sudo)."""
     ff, fp = shutil.which("ffmpeg"), shutil.which("ffprobe")
     if ff and fp:
         return ff, fp
@@ -29,24 +39,44 @@ def _ensure_ffmpeg():
             return ff, fp
         raise RuntimeError("ffmpeg не найден ни в системе, ни в MoneyPrinterTurbo")
     cache = os.path.join(os.path.expanduser("~"), ".cache", "video-factory")
-    for root, _, files in os.walk(cache):
-        if "ffmpeg" in files and "ffprobe" in files:
-            return os.path.join(root, "ffmpeg"), os.path.join(root, "ffprobe")
+    found = _search_cache(cache)
+    if found:
+        return found
     os.makedirs(cache, exist_ok=True)
-    arc = os.path.join(cache, "ffmpeg.tar.xz")
-    print("ffmpeg не найден — качаю статическую сборку (~40 МБ)...", flush=True)
-    _download(_STATIC_URL, arc)
-    import tarfile
-    with tarfile.open(arc) as t:
-        t.extractall(cache, filter="data")
-    os.remove(arc)
-    for root, _, files in os.walk(cache):
-        if "ffmpeg" in files and "ffprobe" in files:
-            ff = os.path.join(root, "ffmpeg")
-            fp = os.path.join(root, "ffprobe")
-            os.chmod(ff, 0o755)
-            os.chmod(fp, 0o755)
+    ok = False
+    for url in _STATIC_URLS:
+        arc = os.path.join(cache, "ffmpeg.tar.xz")
+        print(f"ffmpeg не найден — качаю статическую сборку: {url}", flush=True)
+        try:
+            if _download(url, arc):
+                import tarfile
+                with tarfile.open(arc) as t:
+                    t.extractall(cache, filter="data")
+                ok = True
+        except Exception as e:
+            print(f"  не вышло: {e}", flush=True)
+        finally:
+            if os.path.exists(arc):
+                os.remove(arc)
+        if ok:
+            break
+    if ok:
+        found = _search_cache(cache)
+        if found:
+            os.chmod(found[0], 0o755)
+            os.chmod(found[1], 0o755)
+            return found
+    # Последний шанс: пакетный менеджер (GitHub runner даёт sudo)
+    try:
+        print("Пробую установить ffmpeg через apt...", flush=True)
+        subprocess.run(["sudo", "apt-get", "update", "-qq"], timeout=300)
+        subprocess.run(["sudo", "apt-get", "install", "-y", "-qq", "ffmpeg"],
+                       timeout=600)
+        ff, fp = shutil.which("ffmpeg"), shutil.which("ffprobe")
+        if ff and fp:
             return ff, fp
+    except Exception as e:
+        print(f"  apt не помог: {e}", flush=True)
     raise RuntimeError("Не удалось получить ffmpeg")
 
 
