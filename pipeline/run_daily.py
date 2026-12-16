@@ -170,7 +170,9 @@ def run(channel, dry=False, test=False, no_long=False):
     log(f"Название: {meta['title']}")
 
     urls = {}
+    archive = []
     shorts = make_video(ch, topic, "shorts", work_dir)
+    archive.append(("shorts", shorts))
     if not test:
         vid = youtube.upload(shorts, meta, ch["token_env"], ch["category_id"],
                              extra_tags=ch["fallback_tags"], log=log)
@@ -185,6 +187,7 @@ def run(channel, dry=False, test=False, no_long=False):
             h for h in meta.get("hashtags", "").split() if h.lower() != "#shorts")
         try:
             full = make_video(ch, topic, "long", work_dir)
+            archive.append(("long", full))
             if not test:
                 vid2 = youtube.upload(full, meta_long, ch["token_env"],
                                       ch["category_id"],
@@ -200,6 +203,16 @@ def run(channel, dry=False, test=False, no_long=False):
             topic["video_id"] = vid
         json.dump(data, open(ch["topics"], "w", encoding="utf-8"),
                   ensure_ascii=False, indent=2)
+    # Копии в GitHub-релиз — оттуда домашняя синхронизация качает на диск
+    # (YouTube из домашней сети может быть недоступен, GitHub доступен)
+    if os.environ.get("GITHUB_TOKEN") and archive:
+        try:
+            from pipeline import gh_release
+            for kind, path in archive:
+                gh_release.upload_asset(
+                    path, f"{stamp}_{topic['id']}_{kind}.mp4", log=log)
+        except Exception as e:
+            log(f"Архив в GitHub не удался (ролики на YouTube уже есть): {e}")
     log("Готово: " + ("; ".join(f"{k}: {v}" for k, v in urls.items()) or "тест"))
 
 
