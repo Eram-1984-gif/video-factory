@@ -62,7 +62,9 @@
       "id": "anim-008",
       "category": "animals",
       "subject": "Секреты пчёл: 8 фактов о самых трудолюбивых существах",
-      "used": false
+      "used": true,
+      "used_at": "2026-12-16 13:15",
+      "video_id": "aSA91-Zg6y8"
     },
     {
       "id": "anim-009",
