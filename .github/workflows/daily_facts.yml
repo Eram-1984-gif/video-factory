@@ -16,6 +16,7 @@ jobs:
       PIXABAY_KEY: ${{ secrets.PIXABAY_KEY }}
       YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
       YT_TOKEN_FACTS: ${{ secrets.YT_TOKEN_FACTS }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
 
