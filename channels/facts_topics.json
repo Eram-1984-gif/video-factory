@@ -70,7 +70,9 @@
       "id": "anim-009",
       "category": "animals",
       "subject": "Почему фламинго розовые и другие секреты птиц",
-      "used": false
+      "used": true,
+      "used_at": "2026-12-17 13:09",
+      "video_id": "yK4xiG3mxnE"
     },
     {
       "id": "anim-010",
