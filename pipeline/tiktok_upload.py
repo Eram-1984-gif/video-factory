@@ -14,7 +14,8 @@ import requests
 
 INIT_URL = "https://open.tiktokapis.com/v2/post/publish/inbox/video/init/"
 TOKEN_URL = "https://open.tiktokapis.com/v2/oauth/token/"
-CHUNK = 10 * 1024 * 1024  # 10 МБ — в пределах 5–64 МБ по требованиям TikTok
+CHUNK = 64 * 1024 * 1024  # 64 МБ: файлы ≤64 МБ идут одним куском,
+# больше — чанками по 64 МБ (требование TikTok)
 
 
 def _token(log=print):
@@ -34,6 +35,7 @@ def _token(log=print):
         raise RuntimeError(f"TikTok: не удалось обновить токен: {d}")
     t["access_token"] = d["access_token"]
     t["refresh_token"] = d["refresh_token"]
+    os.environ["TIKTOK_TOKEN"] = json.dumps(t, ensure_ascii=False)
     try:
         gh_secret.set_secret("TIKTOK_TOKEN", json.dumps(t, ensure_ascii=False),
                              log=log)
@@ -46,7 +48,8 @@ def upload_draft(video_path, max_attempts=3, log=print):
     """Кладёт видео в инбокс-черновики. Возвращает publish_id."""
     token = _token(log)
     size = os.path.getsize(video_path)
-    chunks = (size + CHUNK - 1) // CHUNK
+    # Файлы ≤64 МБ — одним куском, больше — чанками по 64 МБ.
+    chunks = 1 if size <= CHUNK else -(-size // CHUNK)
     last = None
     for attempt in range(1, max_attempts + 1):
         try:
@@ -76,7 +79,7 @@ def upload_draft(video_path, max_attempts=3, log=print):
                         "Content-Length": str(len(part)),
                         "Content-Range": f"bytes {start}-{end}/{size}",
                     }, timeout=300)
-                    if u.status_code not in (200, 201):
+                    if u.status_code not in (200, 201, 206):
                         raise RuntimeError(
                             f"chunk {i + 1}/{chunks}: HTTP {u.status_code} "
                             f"{u.text[:200]}")
