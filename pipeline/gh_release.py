@@ -53,3 +53,5 @@ def upload_asset(mp4_path, asset_name, log=print):
     _req("POST", url, token, data=data,
          headers={"Content-Type": "video/mp4"})
     log(f"Архив GitHub: загружен {asset_name}")
+    return (f"https://github.com/{repo}/releases/download/videos/"
+            f"{urllib.parse.quote(asset_name)}")
