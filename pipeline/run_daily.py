@@ -86,6 +86,43 @@ CHANNELS = {
             "history": ["history", "ancient", "castle", "museum", "vintage",
                         "historical", "monument"]},
     },
+    "movies": {
+        "name": "КиноКрючок",
+        "topics": os.path.join(ROOT, "channels", "movies_topics.json"),
+        "token_env": "YT_TOKEN_MOVIES",
+        "category_id": "1",
+        "long": True,
+        "scout": True,
+        "script_style": (
+            "Ты — сценарист кино-канала. Пиши динамично и живо. "
+            "Первая фраза — сильный крючок, интрига с первых секунд. "
+            "Удерживай внимание: каждый абзац заканчивай микро-интригой. "
+            "Самый сильный факт оставь напоследок и пообещай его в начале."),
+        "style_desc": "кино, факты о фильмах и подборки что посмотреть,",
+        "fallback_tags": ["кино", "фильмы", "кинофакты", "что посмотреть",
+                          "фильмы 2026", "кинокрючок", "подборка фильмов"],
+        "fallback_meta": lambda s: {
+            "title": s + " 🎬",
+            "description": (f"{s} — смотри до конца, последнее удивит!\n\n"
+                            "Подписывайся на «КиноКрючок» — кино-факты и "
+                            "подборки каждый день."),
+            "hashtags": "#кино #фильмы #кинофакты #чтопосмотреть #подборка #кинокрючок",
+            "tags": []},
+        "terms": {
+            "facts": "film set, movie camera, clapperboard, cinema, film reel",
+            "horror": "dark forest fog, abandoned house, candle dark, night scary, horror atmosphere",
+            "scifi": "futuristic city, space station, neon lights, robot, cyberpunk",
+            "classic": "vintage film, old cinema, retro projector, film noir, classic hollywood",
+            "new": "movie theater, cinema seats, red carpet, film premiere, popcorn",
+            "watchlist": "home cinema, watching tv cozy, popcorn movie night, sofa evening"},
+        "tags": {
+            "facts": ["film", "cinema", "movie", "camera", "clapperboard"],
+            "horror": ["dark", "fog", "forest", "candle", "night", "horror"],
+            "scifi": ["futuristic", "space", "neon", "robot", "cyberpunk", "sci-fi"],
+            "classic": ["vintage", "cinema", "retro", "projector", "film"],
+            "new": ["cinema", "theater", "premiere", "popcorn", "movie"],
+            "watchlist": ["cinema", "tv", "popcorn", "sofa", "movie", "evening"]},
+    },
 }
 
 
