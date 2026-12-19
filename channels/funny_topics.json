@@ -52,7 +52,9 @@
       "id": "fun-041",
       "category": "cats",
       "subject": "Почему кот сидит в позе «буханка хлеба» и другие смешные позы",
-      "used": false
+      "used": true,
+      "used_at": "2026-12-19 11:34",
+      "video_id": "P9jaFTxQpeI"
     },
     {
       "id": "fun-005",
