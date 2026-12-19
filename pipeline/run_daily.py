@@ -19,6 +19,8 @@ CHANNELS = {
         "category_id": "23",
         "long": False,
         "scout": True,
+        "vk_group": None,      # id сообщества VK — заполним после создания
+        "rutube": True,
         "script_style": (
             "Ты — сценарист юмористического канала про животных. Пиши весело, "
             "с лёгкой иронией, факты подавай как забавные открытия."),
@@ -56,6 +58,8 @@ CHANNELS = {
         "category_id": "27",
         "long": True,
         "scout": False,
+        "vk_group": None,
+        "rutube": True,
         "script_style": (
             "Ты — сценарист познавательного канала. Пиши увлекательно, "
             "факты точные, подача — как захватывающая история."),
@@ -93,6 +97,8 @@ CHANNELS = {
         "category_id": "1",
         "long": True,
         "scout": True,
+        "vk_group": None,
+        "rutube": True,
         "script_style": (
             "Ты — сценарист кино-канала. Пиши динамично и живо. "
             "Первая фраза — сильный крючок, интрига с первых секунд. "
@@ -179,6 +185,52 @@ def make_video(ch, topic, kind, work_dir):
     return out
 
 
+def publish_extra(path, meta, kind, ch, stamp, topic, log=print):
+    """Архив в GitHub-релиз + VK + RuTube + черновик TikTok.
+    Всё мягко: ошибка любой площадки не роняет прогон."""
+    asset_url = None
+    if os.environ.get("GITHUB_TOKEN"):
+        try:
+            from pipeline import gh_release
+            asset_url = gh_release.upload_asset(
+                path, f"{stamp}_{topic['id']}_{kind}.mp4", log=log)
+            # Текст с тегами для ручной публикации черновика в TikTok —
+            # домашняя синхронизация заберёт его вместе с видео
+            caption = (meta["title"] + "\n\n" + meta["description"]
+                       + "\n\n" + meta.get("hashtags", ""))
+            cap = os.path.join(os.path.dirname(path),
+                               f"caption_{kind}.txt")
+            with open(cap, "w", encoding="utf-8") as f:
+                f.write(caption)
+            gh_release.upload_asset(
+                cap, f"{stamp}_{topic['id']}_{kind}_caption.txt", log=log)
+        except Exception as e:
+            log(f"Архив GitHub ({kind}): {e}")
+    if ch.get("vk_group") and os.environ.get("VK_TOKEN"):
+        try:
+            from pipeline import vk_upload
+            vk_upload.upload(path, meta, ch["vk_group"], log=log)
+        except Exception as e:
+            log(f"VK ({kind}): {e}")
+    if ch.get("rutube") and asset_url and os.environ.get("RUTUBE_TOKEN"):
+        try:
+            from pipeline import rutube_upload
+            rutube_upload.upload(asset_url, meta, log=log)
+        except Exception as e:
+            log(f"RuTube ({kind}): {e}")
+    if kind == "shorts" and os.environ.get("TIKTOK_TOKEN"):
+        try:
+            from pipeline import tiktok_upload
+            tiktok_upload.upload_draft(path, log=log)
+        except Exception as e:
+            log(f"TikTok ({kind}): {e}")
+    try:
+        from pipeline import telegram_notify
+        telegram_notify.send_caption(kind, meta, log=log)
+    except Exception as e:
+        log(f"Telegram ({kind}): {e}")
+
+
 def run(channel, dry=False, test=False, no_long=False):
     ch = CHANNELS[channel]
     data = json.load(open(ch["topics"], encoding="utf-8"))
@@ -207,16 +259,15 @@ def run(channel, dry=False, test=False, no_long=False):
     log(f"Название: {meta['title']}")
 
     urls = {}
-    archive = []
     shorts = make_video(ch, topic, "shorts", work_dir)
-    archive.append(("shorts", shorts))
     if not test:
         vid = youtube.upload(shorts, meta, ch["token_env"], ch["category_id"],
                              extra_tags=ch["fallback_tags"], log=log)
         urls["shorts"] = f"https://youtu.be/{vid}"
+        publish_extra(shorts, meta, "shorts", ch, stamp, topic, log=log)
     else:
         vid = None
-        log("ТЕСТОВЫЙ РЕЖИМ: на YouTube не загружаем")
+        log("ТЕСТОВЫЙ РЕЖИМ: на площадки не загружаем")
 
     if ch["long"] and not no_long:
         meta_long = dict(meta)
@@ -224,12 +275,13 @@ def run(channel, dry=False, test=False, no_long=False):
             h for h in meta.get("hashtags", "").split() if h.lower() != "#shorts")
         try:
             full = make_video(ch, topic, "long", work_dir)
-            archive.append(("long", full))
             if not test:
                 vid2 = youtube.upload(full, meta_long, ch["token_env"],
                                       ch["category_id"],
                                       extra_tags=ch["fallback_tags"], log=log)
                 urls["long"] = f"https://youtu.be/{vid2}"
+                publish_extra(full, meta_long, "long", ch, stamp, topic,
+                              log=log)
         except Exception as e:
             log(f"Длинная версия не удалась (шортс уже готов): {e}")
 
@@ -240,16 +292,6 @@ def run(channel, dry=False, test=False, no_long=False):
             topic["video_id"] = vid
         json.dump(data, open(ch["topics"], "w", encoding="utf-8"),
                   ensure_ascii=False, indent=2)
-    # Копии в GitHub-релиз — оттуда домашняя синхронизация качает на диск
-    # (YouTube из домашней сети может быть недоступен, GitHub доступен)
-    if os.environ.get("GITHUB_TOKEN") and archive:
-        try:
-            from pipeline import gh_release
-            for kind, path in archive:
-                gh_release.upload_asset(
-                    path, f"{stamp}_{topic['id']}_{kind}.mp4", log=log)
-        except Exception as e:
-            log(f"Архив в GitHub не удался (ролики на YouTube уже есть): {e}")
     log("Готово: " + ("; ".join(f"{k}: {v}" for k, v in urls.items()) or "тест"))
 
 
