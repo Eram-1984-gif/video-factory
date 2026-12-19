@@ -60,7 +60,9 @@
       "id": "fun-005",
       "category": "dogs",
       "subject": "5 самых смешных привычек собак, у которых есть объяснение",
-      "used": false
+      "used": true,
+      "used_at": "2026-12-19 19:26",
+      "video_id": "0rkaERqkWxM"
     },
     {
       "id": "fun-006",
