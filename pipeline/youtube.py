@@ -2,8 +2,7 @@
 """Загрузка на YouTube. Креды — из переменных окружения (GitHub Secrets)."""
 import json, os, time
 
-SCOPES = ["https://www.googleapis.com/auth/youtube.upload",
-          "https://www.googleapis.com/auth/youtube"]
+SCOPES = ["https://www.googleapis.com/auth/youtube"]
 
 
 def get_service(token_env):
