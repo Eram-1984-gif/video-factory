@@ -17,6 +17,10 @@ jobs:
       YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
       YT_TOKEN_FUNNY: ${{ secrets.YT_TOKEN_FUNNY }}
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_PAT: ${{ secrets.GH_PAT }}
+      TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+      TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+      TIKTOK_TOKEN: ${{ secrets.TIKTOK_TOKEN }}
     steps:
       - uses: actions/checkout@v4
 
