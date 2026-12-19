@@ -78,7 +78,9 @@
       "id": "anim-010",
       "category": "animals",
       "subject": "7 животных, которые живут дольше людей",
-      "used": false
+      "used": true,
+      "used_at": "2026-12-19 13:03",
+      "video_id": "3lQI83z7beE"
     },
     {
       "id": "anim-011",
