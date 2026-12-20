@@ -68,7 +68,9 @@
       "id": "fun-006",
       "category": "dogs",
       "subject": "Почему собаки наклоняют голову набок и крутятся перед сном",
-      "used": false
+      "used": true,
+      "used_at": "2026-12-20 11:35",
+      "video_id": "NfWSzVT-Dgc"
     },
     {
       "id": "fun-007",
