@@ -21,6 +21,7 @@ jobs:
       TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
       TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
       TIKTOK_TOKEN: ${{ secrets.TIKTOK_TOKEN }}
+      RUTUBE_TOKEN: ${{ secrets.RUTUBE_TOKEN }}
     steps:
       - uses: actions/checkout@v4
 
