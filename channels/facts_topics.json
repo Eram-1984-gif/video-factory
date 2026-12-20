@@ -86,7 +86,9 @@
       "id": "anim-011",
       "category": "animals",
       "subject": "Невероятные способности собак: 6 фактов, которые доказала наука",
-      "used": false
+      "used": true,
+      "used_at": "2026-12-20 13:05",
+      "video_id": "Yg6Wv7K-J7M"
     },
     {
       "id": "anim-012",
