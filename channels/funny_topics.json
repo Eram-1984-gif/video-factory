@@ -76,7 +76,9 @@
       "id": "fun-007",
       "category": "dogs",
       "subject": "Почему собаки высовывают голову из окна машины и обожают это",
-      "used": false
+      "used": true,
+      "used_at": "2026-12-21 14:53",
+      "video_id": "O0JXCfMT5XI"
     },
     {
       "id": "fun-008",
