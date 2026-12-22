@@ -84,7 +84,9 @@
       "id": "fun-008",
       "category": "dogs",
       "subject": "Почему собака зевает, когда зеваешь ты, и другие смешные факты",
-      "used": false
+      "used": true,
+      "used_at": "2026-12-22 11:44",
+      "video_id": "_P0V8kSmA1I"
     },
     {
       "id": "fun-033",
