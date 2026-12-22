@@ -166,6 +166,83 @@ def clip_duration(path):
     return 0.0
 
 
+def _pixabay_search(query, key, per_page=50):
+    url = (f"https://pixabay.com/api/videos/?key={key}"
+           f"&q={urllib.parse.quote(query)}&per_page={per_page}"
+           f"&safesearch=true")
+    return _get_json(url).get("hits", [])
+
+
+def _candidates(hits, tag_words, want_portrait, seen_ids):
+    """Отфильтрованные и отсортированные кандидаты из выдачи Pixabay."""
+    import re as _re
+    out = []
+    for hit in hits:
+        vid = hit.get("id")
+        if not vid or vid in seen_ids:
+            continue
+        seen_ids.add(vid)
+        tags = (hit.get("tags") or "").lower()
+        if tag_words:
+            # Совпадение по целому слову: 'ant' ≠ 'elephant'
+            if not any(_re.search(r"\b" + _re.escape(w) + r"\b", tags)
+                       for w in tag_words):
+                continue
+        dur = hit.get("duration", 0)
+        if not isinstance(dur, (int, float)) or dur < 3:
+            continue
+        vids = hit.get("videos") or {}
+        rend = vids.get("medium") or vids.get("large") or vids.get("small")
+        if not rend or not rend.get("url"):
+            continue
+        w, h = rend.get("width", 0), rend.get("height", 0)
+        if min(w, h) < 500:
+            continue
+        score = 1 if (h > w) == want_portrait else 0
+        out.append((score, h, dur, rend["url"], vid, tags[:60]))
+    out.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    return out
+
+
+def fetch_scene_clip(scene, dest_dir, used_ids=None, aspect="9:16", log=print):
+    """Один клип строго под сцену: её поисковые фразы + фильтр её тегов.
+    Возвращает путь к файлу или None, если ничего не подошло."""
+    key = os.environ.get("PIXABAY_KEY")
+    if not key:
+        raise RuntimeError("Не задан PIXABAY_KEY")
+    os.makedirs(dest_dir, exist_ok=True)
+    want_portrait = aspect == "9:16"
+    seen = set()
+    cands = []
+    for q in scene.get("queries", []):
+        try:
+            hits = _pixabay_search(q, key, per_page=30)
+        except Exception as e:
+            log(f"  сцена: поиск '{q}' не удался: {e}")
+            continue
+        cands += _candidates(hits, scene.get("must_tags", []),
+                             want_portrait, seen)
+    cands.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    if used_ids is None:
+        used_ids = set()
+    for score, h, dur, url, vid, tags in cands[:6]:
+        if vid in used_ids:
+            continue
+        dest = os.path.join(dest_dir, f"scene_{vid}.mp4")
+        if not _download(url, dest):
+            continue
+        bright = _brightness(dest)
+        if bright is not None and bright < MIN_BRIGHTNESS:
+            log(f"  клип {vid}: пропуск, слишком тёмный ({bright:.0f})")
+            os.remove(dest)
+            continue
+        used_ids.add(vid)
+        log(f"  сцена «{scene['text'][:45]}…» → клип {vid} ({tags})")
+        return dest
+    log(f"  сцена «{scene['text'][:45]}…» — клипов не нашлось")
+    return None
+
+
 def fetch_clips(queries, tag_words, need_seconds, dest_dir, aspect="9:16",
                 max_clips=22, log=print):
     """Качает клипы с Pixabay с проверкой тегов. Возвращает список путей."""
@@ -176,41 +253,15 @@ def fetch_clips(queries, tag_words, need_seconds, dest_dir, aspect="9:16",
     tag_words = [w.lower() for w in tag_words]
     want_portrait = aspect == "9:16"
     seen_ids = set()
-    picked = []  # (orientation_score, height, duration, url, vid, tags)
+    picked = []
 
     for q in queries:
-        url = (f"https://pixabay.com/api/videos/?key={key}"
-               f"&q={urllib.parse.quote(q)}&per_page=50&safesearch=true")
         try:
-            data = _get_json(url)
+            hits = _pixabay_search(q, key)
         except Exception as e:
             log(f"Pixabay поиск '{q}' не удался: {e}")
             continue
-        for hit in data.get("hits", []):
-            vid = hit.get("id")
-            if not vid or vid in seen_ids:
-                continue
-            seen_ids.add(vid)
-            tags = (hit.get("tags") or "").lower()
-            if tag_words:
-                import re as _re
-                # Совпадение по целому слову: 'ant' ≠ 'elephant'
-                if not any(_re.search(r"\b" + _re.escape(w) + r"\b", tags)
-                           for w in tag_words):
-                    continue
-            dur = hit.get("duration", 0)
-            if not isinstance(dur, (int, float)) or dur < 3:
-                continue
-            vids = hit.get("videos") or {}
-            rend = vids.get("medium") or vids.get("large") or vids.get("small")
-            if not rend or not rend.get("url"):
-                continue
-            w, h = rend.get("width", 0), rend.get("height", 0)
-            if min(w, h) < 500:
-                continue
-            portrait = h > w
-            score = 1 if portrait == want_portrait else 0
-            picked.append((score, h, dur, rend["url"], vid, tags[:50]))
+        picked += _candidates(hits, tag_words, want_portrait, seen_ids)
 
     picked.sort(key=lambda x: (x[0], x[1]), reverse=True)
     paths, total = [], 0.0

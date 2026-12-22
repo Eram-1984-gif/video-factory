@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """Сборка ролика: клипы → нарезка под озвучку → склейка → субтитры → звук.
-Один вызов ffmpeg, жёсткие склейки (для shorts это норм), субтитры слово-за-словом."""
+Один вызов ffmpeg, жёсткие склейки (для shorts это норм), субтитры слово-за-словом.
+render() — клипы в случайном порядке (старый режим);
+render_scenes() — клипы в порядке сцен озвучки (визуал следует за текстом)."""
 import os, random, subprocess
 
 from . import stock_fetch
@@ -8,29 +10,9 @@ from . import stock_fetch
 SIZES = {"9:16": (1080, 1920), "16:9": (1920, 1080)}
 
 
-def render(clips, audio_path, srt_path, out_path, aspect="9:16",
-           audio_duration=None, log=print):
+def _assemble(segs, clips, audio_path, srt_path, out_path, aspect, total, log):
+    """Общая сборка ffmpeg из готового плана сегментов."""
     W, H = SIZES[aspect]
-    total = (audio_duration or stock_fetch.clip_duration(audio_path)) + 0.8
-    if total <= 1:
-        raise RuntimeError("Не удалось определить длительность озвучки")
-
-    # План нарезки: равные куски 3-4.5с, клипы повторяются с разными стартами
-    durs = [max(stock_fetch.clip_duration(c), 1.0) for c in clips]
-    order = list(range(len(clips)))
-    random.shuffle(order)
-    segs = []  # (clip_index, start, length)
-    covered, i = 0.0, 0
-    while covered < total:
-        ci = order[i % len(order)]
-        seg = min(4.0, max(3.0, total / max(len(clips), 6)))
-        seg = min(seg, durs[ci] - 0.2)
-        max_start = max(0.0, durs[ci] - seg - 0.2)
-        start = random.uniform(0, max_start) if max_start > 0 else 0.0
-        segs.append((ci, start, seg))
-        covered += seg
-        i += 1
-
     out_dir = os.path.dirname(os.path.abspath(out_path))
     os.makedirs(out_dir, exist_ok=True)
     # Субтитры: работаем из папки ролика относительными путями —
@@ -50,7 +32,6 @@ def render(clips, audio_path, srt_path, out_path, aspect="9:16",
             f"crop={W}:{H},fps=30,setsar=1,format=yuv420p[v{k}]")
     concat_in = "".join(f"[v{k}]" for k in range(len(segs)))
     parts.append(f"{concat_in}concat=n={len(segs)}:v=1:a=0[cv]")
-    # Субтитры только если файл не пустой
     srt_abs = os.path.join(out_dir, srt_name)
     if os.path.exists(srt_abs) and os.path.getsize(srt_abs) > 10:
         style = ("FontName=Arial,FontSize=14,PrimaryColour=&HFFFFFF,"
@@ -73,3 +54,64 @@ def render(clips, audio_path, srt_path, out_path, aspect="9:16",
         raise RuntimeError("ffmpeg упал: " + (r.stderr or "")[-1500:])
     log(f"Рендер готов: {out_path}")
     return out_path
+
+
+def render(clips, audio_path, srt_path, out_path, aspect="9:16",
+           audio_duration=None, log=print):
+    """Старый режим: клипы в перемешку равными кусками 3-4.5с."""
+    total = (audio_duration or stock_fetch.clip_duration(audio_path)) + 0.8
+    if total <= 1:
+        raise RuntimeError("Не удалось определить длительность озвучки")
+
+    durs = [max(stock_fetch.clip_duration(c), 1.0) for c in clips]
+    order = list(range(len(clips)))
+    random.shuffle(order)
+    segs = []
+    covered, i = 0.0, 0
+    while covered < total:
+        ci = order[i % len(order)]
+        seg = min(4.0, max(3.0, total / max(len(clips), 6)))
+        seg = min(seg, durs[ci] - 0.2)
+        max_start = max(0.0, durs[ci] - seg - 0.2)
+        start = random.uniform(0, max_start) if max_start > 0 else 0.0
+        segs.append((ci, start, seg))
+        covered += seg
+        i += 1
+    return _assemble(segs, clips, audio_path, srt_path, out_path,
+                     aspect, total, log)
+
+
+def render_scenes(scene_plans, audio_path, srt_path, out_path, aspect="9:16",
+                  audio_duration=None, log=print):
+    """Посценовый монтаж: scene_plans = [(clips_list, duration), ...].
+    Клипы идут строго в порядке сцен — визуал совпадает с озвучкой."""
+    total = (audio_duration or stock_fetch.clip_duration(audio_path)) + 0.8
+    if total <= 1:
+        raise RuntimeError("Не удалось определить длительность озвучки")
+
+    plans = [(c, d) for c, d in scene_plans if c and d > 0]
+    if not plans:
+        raise RuntimeError("Пустой план сцен")
+    sum_dur = sum(d for _, d in plans)
+    scale = total / sum_dur if sum_dur > 0 else 1.0
+
+    clips, segs = [], []
+    for plan_clips, dur in plans:
+        dur *= scale
+        durs = [max(stock_fetch.clip_duration(c), 1.0) for c in plan_clips]
+        idx = [len(clips) + i for i in range(len(plan_clips))]
+        clips += plan_clips
+        left, i = dur, 0
+        while left > 0.3:
+            ci = idx[i % len(idx)]
+            d_ci = durs[i % len(idx)]
+            seg = min(4.5, left, d_ci - 0.1)
+            if seg < 0.6:
+                seg = min(left, max(d_ci - 0.05, 0.6))
+            max_start = max(0.0, d_ci - seg - 0.2)
+            start = random.uniform(0, max_start) if max_start > 0 else 0.0
+            segs.append((ci, start, seg))
+            left -= seg
+            i += 1
+    return _assemble(segs, clips, audio_path, srt_path, out_path,
+                     aspect, total, log)

@@ -88,6 +88,55 @@ def make_visual_queries(subject, log=print):
     return [], []
 
 
+def make_scene_plan(script, audio_seconds, log=print):
+    """Разбивает сценарий на сцены; каждой — свои поисковые фразы и теги
+    для стокового видео СТРОГО по содержанию сцены (удильщик → anglerfish).
+    Возвращает список {"text","words","queries","must_tags","duration"}
+    или [] при сбое."""
+    n = "5-8" if audio_seconds < 90 else "8-12"
+    prompt = (
+        "Текст озвучки видео на русском:\n«" + script + "»\n"
+        f"Разбей его на {n} сцен по смыслу (каждая сцена — законченная мысль). "
+        "Для КАЖДОЙ сцены подбери видеофон со стока Pixabay строго по её "
+        "содержанию: что называет диктор — то и должно быть в кадре. "
+        "Ответь строго JSON без markdown — массив объектов:\n"
+        '[{"text": "точный текст сцены из оригинала без изменений", '
+        '"queries": ["2-3 английские поисковые фразы из 1-3 слов '
+        'для стокового видео"], '
+        '"must_tags": ["1-2 главных английских существительных, обязательных '
+        'в тегах подходящего клипа"]}]\n'
+        "Важно: тексты сцен в сумме покрывают ВЕСЬ исходный текст; "
+        "запросы конкретные (глубоководный удильщик — anglerfish, а не sea; "
+        "кот играет с ёлкой — cat christmas tree, а не animals).")
+    try:
+        data = json.loads(_call(prompt, json_mode=True))
+        items = data if isinstance(data, list) else data.get("scenes", [])
+        scenes, total_words = [], 0
+        for s in items:
+            if not isinstance(s, dict):
+                continue
+            text = (s.get("text") or "").strip()
+            qs = [q.strip() for q in s.get("queries", [])
+                  if isinstance(q, str) and q.strip()]
+            ts = [t.strip().lower() for t in s.get("must_tags", [])
+                  if isinstance(t, str) and t.strip()]
+            if not text or not qs:
+                continue
+            w = len(text.split())
+            total_words += w
+            scenes.append({"text": text, "words": w,
+                           "queries": qs[:3], "must_tags": ts[:2]})
+        if len(scenes) < 3 or not total_words:
+            return []
+        for s in scenes:
+            s["duration"] = max(2.5, audio_seconds * s["words"] / total_words)
+        log(f"План сцен: {len(scenes)} сцен")
+        return scenes
+    except Exception as e:
+        log(f"Gemini план сцен не удался: {e}")
+        return []
+
+
 def make_metadata(subject, channel_name, style_desc, fallback):
     """JSON: title/description/hashtags/tags. При сбое — fallback-шаблон."""
     prompt = (

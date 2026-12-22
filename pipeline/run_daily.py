@@ -136,23 +136,11 @@ def log(msg):
     print(f"[{datetime.datetime.now():%Y-%m-%d %H:%M:%S}] {msg}", flush=True)
 
 
-def make_video(ch, topic, kind, work_dir):
-    """Сценарий → озвучка → клипы → рендер. Возвращает путь к mp4."""
-    aspect = "9:16" if kind == "shorts" else "16:9"
-    script = gemini.make_script(topic["subject"], ch["script_style"], kind)
-    log(f"Сценарий {kind}: {len(script.split())} слов")
-    audio = os.path.join(work_dir, f"voice_{kind}.mp3")
-    srt = os.path.join(work_dir, f"subs_{kind}.srt")
-    tts.synthesize(script, audio, srt, log=log)
-    audio_dur = stock_fetch.clip_duration(audio)
-    if audio_dur <= 1:
-        raise RuntimeError(f"Не удалось определить длительность озвучки ({audio})")
-    need = audio_dur + 3
-    mats_dir = os.path.join(work_dir, f"mats_{kind}")
-    # Проход 1: СТРОГО по теме — Gemini даёт английские фразы и обязательные
-    # теги (осьминоги → только octopus, бабочки и люди не пройдут)
-    qs, must = gemini.make_visual_queries(topic["subject"], log=log)
+def _topic_pool(ch, topic, need, mats_dir, aspect, log):
+    """Тематический пул клипов (старый двухпроходный подбор) — для добора
+    сцен без клипа и как запасной путь, если посценовый план не вышел."""
     mats = []
+    qs, must = gemini.make_visual_queries(topic["subject"], log=log)
     if qs and must:
         log(f"Визуал по теме: {qs} | обязательные теги: {must}")
         try:
@@ -161,7 +149,6 @@ def make_video(ch, topic, kind, work_dir):
         except Exception as e:
             log(f"Строгий подбор не дал клипов: {e}")
             mats = []
-    # Проход 2: если тематических мало — добираем категорийными запросами
     if len(mats) < 4:
         terms = ch["terms"].get(topic["category"], "")
         tag_words = ch["tags"].get(topic["category"], [])
@@ -176,10 +163,60 @@ def make_video(ch, topic, kind, work_dir):
             if not mats:
                 raise
             log(f"Добор не удался, собираю из тематических: {e}")
+    return mats
+
+
+def make_video(ch, topic, kind, work_dir):
+    """Сценарий → озвучка → клипы → рендер. Возвращает путь к mp4.
+    Приоритет — посценовый визуал: клип совпадает с тем, что говорит диктор."""
+    aspect = "9:16" if kind == "shorts" else "16:9"
+    script = gemini.make_script(topic["subject"], ch["script_style"], kind)
+    log(f"Сценарий {kind}: {len(script.split())} слов")
+    audio = os.path.join(work_dir, f"voice_{kind}.mp3")
+    srt = os.path.join(work_dir, f"subs_{kind}.srt")
+    tts.synthesize(script, audio, srt, log=log)
+    audio_dur = stock_fetch.clip_duration(audio)
+    if audio_dur <= 1:
+        raise RuntimeError(f"Не удалось определить длительность озвучки ({audio})")
+    need = audio_dur + 3
+    mats_dir = os.path.join(work_dir, f"mats_{kind}")
+    out = os.path.join(work_dir, f"final_{kind}.mp4")
+
+    # Проход 1: посценово — Gemini режет текст на сцены, каждой свой запрос
+    scene_plan = gemini.make_scene_plan(script, audio_dur, log=log)
+    if scene_plan:
+        used_ids = set()
+        scene_clips = [stock_fetch.fetch_scene_clip(
+            sc, mats_dir, used_ids, aspect=aspect, log=log)
+            for sc in scene_plan]
+        got = sum(1 for c in scene_clips if c)
+        log(f"Посценово: {got}/{len(scene_plan)} сцен с клипами")
+        # Добор пустых сцен из тематического пула
+        if got and got < len(scene_plan):
+            try:
+                pool = _topic_pool(ch, topic, need, mats_dir, aspect, log)
+                pool = [p for p in pool
+                        if os.path.basename(p) not in
+                        {os.path.basename(c) for c in scene_clips if c}]
+                it = iter(pool)
+                scene_clips = [c if c else next(it, None)
+                               for c in scene_clips]
+                got = sum(1 for c in scene_clips if c)
+            except Exception as e:
+                log(f"Добор сцен не удался: {e}")
+        if got >= 3:
+            plans = [([c], sc["duration"])
+                     for c, sc in zip(scene_clips, scene_plan) if c]
+            render.render_scenes(plans, audio, srt, out, aspect=aspect,
+                                 audio_duration=audio_dur, log=log)
+            return out
+        log("Посценовых клипов мало — ухожу на общий подбор")
+
+    # Проход 2 (запасной): общий подбор по теме + категории
+    mats = _topic_pool(ch, topic, need, mats_dir, aspect, log)
     if not mats:
         raise RuntimeError("Не удалось скачать ни одного клипа")
     log(f"Итого клипов для монтажа: {len(mats)}")
-    out = os.path.join(work_dir, f"final_{kind}.mp4")
     render.render(mats, audio, srt, out, aspect=aspect,
                   audio_duration=audio_dur, log=log)
     return out
