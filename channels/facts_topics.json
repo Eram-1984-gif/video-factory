@@ -102,7 +102,9 @@
       "id": "space-001",
       "category": "space",
       "subject": "10 фактов о космосе, в которые трудно поверить",
-      "used": false
+      "used": true,
+      "used_at": "2026-12-22 13:32",
+      "video_id": "CyfOFCCJRG8"
     },
     {
       "id": "space-002",
