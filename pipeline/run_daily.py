@@ -3,13 +3,14 @@
    python -m pipeline.run_daily funny          — Полянка (Shorts)
    python -m pipeline.run_daily facts          — Интересно Знать (Shorts + 16:9)
    флаги: --dry (тема), --test (рендер без загрузки и без отметки),
-          --no-long (пропустить длинную версию)"""
+          --no-long (пропустить длинную версию), --force (разрешить повтор за день)"""
 import argparse, datetime, json, os, sys
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(BASE)
+MSK = datetime.timezone(datetime.timedelta(hours=3))
 
-from pipeline import gemini, render, stock_fetch, tts, trend_scout, youtube
+from pipeline import gemini, gh_release, render, stock_fetch, tts, trend_scout, youtube
 
 CHANNELS = {
     "funny": {
@@ -268,7 +269,15 @@ def publish_extra(path, meta, kind, ch, stamp, topic, log=print):
         log(f"Telegram ({kind}): {e}")
 
 
-def run(channel, dry=False, test=False, no_long=False):
+def run(channel, dry=False, test=False, no_long=False, force=False):
+    day = datetime.datetime.now(MSK).strftime("%Y%m%d")
+    if not dry and not test and not force:
+        # Release — общий независимый реестр для ручного и scheduled-запуска.
+        # Если API архива недоступен, лучше остановиться, чем опубликовать дубль.
+        if gh_release.daily_success_exists(channel, day):
+            log(f"{channel}: выпуск за {day} уже опубликован, повтор пропущен")
+            return
+
     ch = CHANNELS[channel]
     data = json.load(open(ch["topics"], encoding="utf-8"))
 
@@ -329,6 +338,8 @@ def run(channel, dry=False, test=False, no_long=False):
             topic["video_id"] = vid
         json.dump(data, open(ch["topics"], "w", encoding="utf-8"),
                   ensure_ascii=False, indent=2)
+        # Только финальный маркер запрещает повторы. Неуспешный запуск можно повторить.
+        gh_release.mark_daily_success(channel, day, topic["id"], urls, log=log)
     log("Готово: " + ("; ".join(f"{k}: {v}" for k, v in urls.items()) or "тест"))
 
 
@@ -338,8 +349,10 @@ def main():
     ap.add_argument("--dry", action="store_true")
     ap.add_argument("--test", action="store_true")
     ap.add_argument("--no-long", action="store_true")
+    ap.add_argument("--force", action="store_true",
+                    help="намеренно разрешить ещё один выпуск канала в тот же день")
     a = ap.parse_args()
-    run(a.channel, dry=a.dry, test=a.test, no_long=a.no_long)
+    run(a.channel, dry=a.dry, test=a.test, no_long=a.no_long, force=a.force)
 
 
 if __name__ == "__main__":

@@ -39,6 +39,40 @@ def _get_release(repo, token):
         return _req("POST", f"{API}/repos/{repo}/releases", token, data=body)
 
 
+def daily_success_exists(channel, day):
+    """Проверяет финальный маркер публикации: один успешный выпуск канала в день."""
+    repo, token = _repo_token()
+    rel = _get_release(repo, token)
+    marker = f"{day}_{channel}_success.json"
+    return any(a.get("name") == marker for a in rel.get("assets", []))
+
+
+def upload_text_asset(text, asset_name, log=print):
+    """Небольшой JSON/TXT-маркер в том же архиве, что и видео."""
+    repo, token = _repo_token()
+    rel = _get_release(repo, token)
+    for a in rel.get("assets", []):
+        if a["name"] == asset_name:
+            _req("DELETE", f"{API}/repos/{repo}/releases/assets/{a['id']}", token)
+    url = (f"{UPLOADS}/repos/{repo}/releases/{rel['id']}/assets"
+           f"?name={urllib.parse.quote(asset_name)}")
+    _req("POST", url, token, data=text.encode("utf-8"),
+         headers={"Content-Type": "application/json"})
+    log(f"Архив GitHub: сохранён маркер {asset_name}")
+
+
+def mark_daily_success(channel, day, topic_id, urls, log=print):
+    """Фиксирует завершённую публикацию. Вызывать только после успеха."""
+    payload = json.dumps({
+        "channel": channel,
+        "day": day,
+        "topic_id": topic_id,
+        "urls": urls,
+        "status": "success",
+    }, ensure_ascii=False, indent=2)
+    upload_text_asset(payload, f"{day}_{channel}_success.json", log=log)
+
+
 def upload_asset(mp4_path, asset_name, log=print):
     """Загружает mp4 в релиз 'videos' (одноимённый ассет заменяется)."""
     repo, token = _repo_token()
