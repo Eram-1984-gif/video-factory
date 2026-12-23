@@ -118,7 +118,9 @@
       "id": "space-003",
       "category": "space",
       "subject": "7 удивительных фактов о Луне, которых вы не знали",
-      "used": false
+      "used": true,
+      "used_at": "2026-12-23 19:06",
+      "video_id": "p-iQ0P4ZFxg"
     },
     {
       "id": "space-004",
