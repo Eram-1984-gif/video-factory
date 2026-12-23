@@ -100,7 +100,9 @@
       "id": "fun-034",
       "category": "dogs",
       "subject": "Почему собаки закапывают кости в диван и гордятся этим",
-      "used": false
+      "used": true,
+      "used_at": "2026-12-23 17:52",
+      "video_id": "KuYLkYheM7Y"
     },
     {
       "id": "fun-042",
