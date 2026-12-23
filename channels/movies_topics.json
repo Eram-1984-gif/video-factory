@@ -38,7 +38,9 @@
       "id": "mov-005",
       "category": "facts",
       "subject": "Как снимали «Интерстеллар»: кукурузное поле и настоящая наука",
-      "used": false
+      "used": true,
+      "used_at": "2026-12-23 15:06",
+      "video_id": "CFZTAze1XwU"
     },
     {
       "id": "mov-006",
