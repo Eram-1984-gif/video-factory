@@ -3,10 +3,16 @@ name: Ежедневный шортс — Фильм за минуту
 on:
   schedule:
     - cron: "27 13 * * *"   # 16:27 МСК
-  workflow_dispatch:        # ручной запуск из вкладки Actions
-
+  workflow_dispatch:        # ручной запуск из вкладки Actions  repository_dispatch:
+  repository_dispatch:
+    types: [movies]
+    
 permissions:
   contents: write
+
+concurrency:
+  group: video-factory-movies
+  cancel-in-progress: false
 
 jobs:
   publish:
