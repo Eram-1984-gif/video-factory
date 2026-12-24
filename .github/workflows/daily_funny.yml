@@ -4,9 +4,15 @@ on:
   schedule:
     - cron: "7 11 * * *"   # 14:00 МСК
   workflow_dispatch:        # ручной запуск из вкладки Actions
+  repository_dispatch:
+    types: [funny]
 
 permissions:
   contents: write
+
+concurrency:
+  group: video-factory-funny
+  cancel-in-progress: false
 
 jobs:
   publish:
