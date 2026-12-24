@@ -11,6 +11,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: video-factory-facts
+  cancel-in-progress: false
+
 jobs:
   publish:
     runs-on: ubuntu-latest
