@@ -4,6 +4,9 @@ on:
   schedule:
     - cron: "13 12 * * *"   # 15:00 МСК
   workflow_dispatch:        # ручной запуск из вкладки Actions
+  repository_dispatch:
+    types: [facts]
+
 
 permissions:
   contents: write
