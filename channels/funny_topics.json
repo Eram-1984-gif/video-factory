@@ -108,7 +108,9 @@
       "id": "fun-042",
       "category": "dogs",
       "subject": "Почему собаки виляют хвостом направо и налево по-разному",
-      "used": false
+      "used": true,
+      "used_at": "2026-12-24 12:43",
+      "video_id": "6_BhcQsoLdg"
     },
     {
       "id": "fun-018",
