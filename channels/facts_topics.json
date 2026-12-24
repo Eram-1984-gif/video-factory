@@ -126,7 +126,9 @@
       "id": "space-004",
       "category": "space",
       "subject": "Марс: 8 фактов о красной планете и будущих колониях",
-      "used": false
+      "used": true,
+      "used_at": "2026-12-24 12:55",
+      "video_id": "wO8yIJ-XGIA"
     },
     {
       "id": "space-005",
