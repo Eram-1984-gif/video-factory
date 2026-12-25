@@ -134,7 +134,9 @@
       "id": "space-005",
       "category": "space",
       "subject": "Почему в космосе нельзя плакать и другие странности невесомости",
-      "used": false
+      "used": true,
+      "used_at": "2026-12-25 12:27",
+      "video_id": "ANR_-UrT0xs"
     },
     {
       "id": "space-006",
