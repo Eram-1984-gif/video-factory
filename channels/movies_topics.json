@@ -62,7 +62,9 @@
       "id": "mov-008",
       "category": "facts",
       "subject": "Съёмки «Аватара»: как Джеймс Кэмерон опередил время на 10 лет",
-      "used": false
+      "used": true,
+      "used_at": "2026-12-25 13:55",
+      "video_id": "S0hPshEClbM"
     },
     {
       "id": "mov-009",
