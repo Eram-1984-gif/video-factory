@@ -15,7 +15,16 @@ def get_service(token_env):
     creds = Credentials.from_authorized_user_info(json.loads(token_json), SCOPES)
     if not creds.valid:
         if creds.expired and creds.refresh_token:
-            creds.refresh(Request())
+            from google.auth.exceptions import RefreshError
+            try:
+                creds.refresh(Request())
+            except RefreshError as e:
+                if "invalid_grant" in str(e):
+                    raise RuntimeError(
+                        f"Токен {token_env} отозван или окончательно истёк (invalid_grant). "
+                        "Повторный запуск не поможет: перевыпустите токен локально "
+                        "и обновите одноимённый секрет GitHub") from e
+                raise
         else:
             raise RuntimeError(f"Токен {token_env} протух и не обновляется — "
                                "нужно перевыпустить локально и обновить секрет")
