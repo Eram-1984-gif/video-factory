@@ -14,8 +14,23 @@ import requests
 
 INIT_URL = "https://open.tiktokapis.com/v2/post/publish/inbox/video/init/"
 TOKEN_URL = "https://open.tiktokapis.com/v2/oauth/token/"
-CHUNK = 64 * 1024 * 1024  # 64 МБ: файлы ≤64 МБ идут одним куском,
-# больше — чанками по 64 МБ (требование TikTok)
+CHUNK = 64 * 1024 * 1024  # максимальный размер обычной части — 64 МБ
+
+
+def _chunk_plan(size):
+    """Возвращает (chunk_size, total_chunk_count) по правилам TikTok.
+
+    Для многокомпонентной загрузки TikTok требует, чтобы
+    floor(video_size / chunk_size) == total_chunk_count. Поэтому части
+    делаем примерно равными и округляем их размер вниз, а остаток байтов
+    отправляем в последней части.
+    """
+    if size <= 0:
+        raise ValueError("Размер видео должен быть больше нуля")
+    if size <= CHUNK:
+        return size, 1
+    chunks = -(-size // CHUNK)
+    return size // chunks, chunks
 
 
 def _token(log=print):
@@ -48,8 +63,7 @@ def upload_draft(video_path, max_attempts=3, log=print):
     """Кладёт видео в инбокс-черновики. Возвращает publish_id."""
     token = _token(log)
     size = os.path.getsize(video_path)
-    # Файлы ≤64 МБ — одним куском, больше — чанками по 64 МБ.
-    chunks = 1 if size <= CHUNK else -(-size // CHUNK)
+    chunk_size, chunks = _chunk_plan(size)
     last = None
     for attempt in range(1, max_attempts + 1):
         try:
@@ -57,7 +71,7 @@ def upload_draft(video_path, max_attempts=3, log=print):
                 "source_info": {
                     "source": "FILE_UPLOAD",
                     "video_size": size,
-                    "chunk_size": CHUNK if chunks > 1 else size,
+                    "chunk_size": chunk_size,
                     "total_chunk_count": chunks,
                 }}, headers={
                 "Authorization": f"Bearer {token}",
@@ -71,8 +85,10 @@ def upload_draft(video_path, max_attempts=3, log=print):
             publish_id = d["data"]["publish_id"]
             with open(video_path, "rb") as f:
                 for i in range(chunks):
-                    part = f.read(CHUNK if chunks > 1 else size)
-                    start = i * CHUNK
+                    # Последняя часть забирает остаток, чтобы сумма частей
+                    # всегда была равна video_size, включая нечётные размеры.
+                    part = f.read(chunk_size) if i + 1 < chunks else f.read()
+                    start = i * chunk_size
                     end = start + len(part) - 1
                     u = requests.put(up_url, data=part, headers={
                         "Content-Type": "video/mp4",

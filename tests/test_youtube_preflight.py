@@ -1,5 +1,3 @@
-import os
-import tempfile
 import unittest
 from unittest.mock import MagicMock, mock_open, patch
 
@@ -39,40 +37,40 @@ class YouTubePreflightTests(unittest.TestCase):
         self.assertIn("invalid_grant", marker.call_args.kwargs["errors"]["youtube_shorts"])
         self.assertTrue(self.data["topics"][0]["used"])
 
-    def test_archive_failure_does_not_block_telegram_video(self):
+    def test_archive_failure_does_not_block_telegram_info(self):
         env = {"GITHUB_TOKEN": "token", "TG_BOT_TOKEN": "tg-token",
                "TG_CHAT_ID": "123"}
         with patch.dict(run_daily.os.environ, env, clear=True), \
              patch.object(run_daily.gh_release, "upload_asset",
                           side_effect=RuntimeError("archive unavailable")), \
-             patch.object(telegram_notify, "send_video", return_value=55) as send_video:
+             patch.object(telegram_notify, "send_info", return_value=55) as send_info:
             platforms, errors = run_daily.publish_extra(
                 "/tmp/shorts.mp4", self.meta, "shorts",
                 {"rutube": True}, "20261227_1500",
                 {"id": "space-006"}, log=lambda _msg: None)
 
-        send_video.assert_called_once()
+        send_info.assert_called_once_with("shorts", self.meta, log=unittest.mock.ANY)
         self.assertEqual(platforms["telegram_shorts"], 55)
         self.assertIn("archive unavailable", errors["github_shorts"])
 
-    def test_telegram_sends_mp4_with_caption(self):
+    def test_telegram_sends_only_publication_text(self):
         response = MagicMock(status_code=200)
         response.json.return_value = {"ok": True, "result": {"message_id": 77}}
-        with tempfile.TemporaryDirectory() as directory:
-            video = os.path.join(directory, "shorts.mp4")
-            with open(video, "wb") as handle:
-                handle.write(b"fake-mp4")
-            with patch.dict(os.environ, {"TG_BOT_TOKEN": "token", "TG_CHAT_ID": "123"}, clear=True), \
-                 patch.object(telegram_notify.requests, "post", return_value=response) as post:
-                result = telegram_notify.send_video(
-                    "shorts", video, self.meta, log=lambda _msg: None)
+        with patch.dict(run_daily.os.environ,
+                        {"TG_BOT_TOKEN": "token", "TG_CHAT_ID": "123"}, clear=True), \
+             patch("builtins.open", side_effect=AssertionError("MP4 must not be opened")), \
+             patch.object(telegram_notify.requests, "post", return_value=response) as post:
+            result = telegram_notify.send_info(
+                "shorts", self.meta, log=lambda _msg: None)
 
         self.assertEqual(result, 77)
-        self.assertTrue(post.call_args.args[0].endswith("/sendVideo"))
+        self.assertTrue(post.call_args.args[0].endswith("/sendMessage"))
         kwargs = post.call_args.kwargs
-        self.assertEqual(kwargs["data"]["chat_id"], "123")
-        self.assertIn("Космос", kwargs["data"]["caption"])
-        self.assertEqual(kwargs["files"]["video"][0], "shorts.mp4")
+        self.assertNotIn("files", kwargs)
+        self.assertNotIn("data", kwargs)
+        self.assertEqual(kwargs["json"]["chat_id"], "123")
+        self.assertIn("Космос", kwargs["json"]["text"])
+        self.assertIn("#космос", kwargs["json"]["text"])
 
     def test_dry_run_does_not_require_youtube_token(self):
         with patch.object(run_daily.json, "load", return_value=self.data), \

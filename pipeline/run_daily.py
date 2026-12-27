@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """Оркестратор дневной публикации. Запуск:
-   python -m pipeline.run_daily funny          — Полянка (Shorts)
+   python -m pipeline.run_daily funny          — Полянка (Shorts + 16:9)
    python -m pipeline.run_daily facts          — Интересно Знать (Shorts + 16:9)
    флаги: --dry (тема), --test (рендер без загрузки и без отметки),
           --no-long (пропустить длинную версию), --force (разрешить повтор за день)"""
@@ -18,7 +18,7 @@ CHANNELS = {
         "topics": os.path.join(ROOT, "channels", "funny_topics.json"),
         "token_env": "YT_TOKEN_FUNNY",
         "category_id": "23",
-        "long": False,
+        "long": True,
         "scout": True,
         "vk_group": None,      # id сообщества VK — заполним после создания
         "rutube": True,
@@ -278,7 +278,7 @@ def publish_extra(path, meta, kind, ch, stamp, topic, log=print):
     if os.environ.get("TG_BOT_TOKEN") and os.environ.get("TG_CHAT_ID"):
         try:
             from pipeline import telegram_notify
-            result = telegram_notify.send_video(kind, path, meta, log=log)
+            result = telegram_notify.send_info(kind, meta, log=log)
             platforms[f"telegram_{kind}"] = result or "ok"
         except Exception as e:
             errors[f"telegram_{kind}"] = str(e)[:700]
