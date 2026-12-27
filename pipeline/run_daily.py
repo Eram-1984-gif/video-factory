@@ -22,6 +22,7 @@ CHANNELS = {
         "scout": True,
         "vk_group": None,      # id сообщества VK — заполним после создания
         "rutube": True,
+        "strict_topic_visuals": True,
         "script_style": (
             "Ты — сценарист юмористического канала про животных. Пиши весело, "
             "с лёгкой иронией, факты подавай как забавные открытия."),
@@ -137,11 +138,13 @@ def log(msg):
     print(f"[{datetime.datetime.now():%Y-%m-%d %H:%M:%S}] {msg}", flush=True)
 
 
-def _topic_pool(ch, topic, need, mats_dir, aspect, log):
-    """Тематический пул клипов (старый двухпроходный подбор) — для добора
-    сцен без клипа и как запасной путь, если посценовый план не вышел."""
+def _topic_pool(ch, topic, need, mats_dir, aspect, log, visual=None):
+    """Тематический пул клипов для добора сцен и запасного монтажа.
+    В strict-режиме запрещено добирать других животных из общей категории."""
     mats = []
-    qs, must = gemini.make_visual_queries(topic["subject"], log=log)
+    if visual is None:
+        visual = gemini.make_visual_queries(topic["subject"], log=log)
+    qs, must = visual
     if qs and must:
         log(f"Визуал по теме: {qs} | обязательные теги: {must}")
         try:
@@ -150,6 +153,11 @@ def _topic_pool(ch, topic, need, mats_dir, aspect, log):
         except Exception as e:
             log(f"Строгий подбор не дал клипов: {e}")
             mats = []
+    elif ch.get("strict_topic_visuals"):
+        raise RuntimeError("Не удалось определить обязательные теги главного объекта темы")
+    if len(mats) < 4 and ch.get("strict_topic_visuals"):
+        log(f"Клипов строго по теме мало ({len(mats)}); другие животные не используются")
+        return mats
     if len(mats) < 4:
         terms = ch["terms"].get(topic["category"], "")
         tag_words = ch["tags"].get(topic["category"], [])
@@ -183,19 +191,31 @@ def make_video(ch, topic, kind, work_dir):
     mats_dir = os.path.join(work_dir, f"mats_{kind}")
     out = os.path.join(work_dir, f"final_{kind}.mp4")
 
+    # Для животных главный объект темы обязателен в каждой сцене: выдра
+    # не должна заменяться кошкой только потому, что запрос сцены общий.
+    visual = None
+    if ch.get("strict_topic_visuals"):
+        visual = gemini.make_visual_queries(topic["subject"], log=log)
+        if not visual[0] or not visual[1]:
+            raise RuntimeError("Не удалось зафиксировать главный объект для подбора видео")
+        # Первый тег — конкретный главный объект. Не используем общие
+        # альтернативы вроде animal как самостоятельный пропуск для клипа.
+        visual = (visual[0], visual[1][:1])
+
     # Проход 1: посценово — Gemini режет текст на сцены, каждой свой запрос
     scene_plan = gemini.make_scene_plan(script, audio_dur, log=log)
     if scene_plan:
         used_ids = set()
         scene_clips = [stock_fetch.fetch_scene_clip(
-            sc, mats_dir, used_ids, aspect=aspect, log=log)
+            sc, mats_dir, used_ids, aspect=aspect, log=log,
+            required_tags=visual[1] if visual else None)
             for sc in scene_plan]
         got = sum(1 for c in scene_clips if c)
         log(f"Посценово: {got}/{len(scene_plan)} сцен с клипами")
         # Добор пустых сцен из тематического пула
         if got and got < len(scene_plan):
             try:
-                pool = _topic_pool(ch, topic, need, mats_dir, aspect, log)
+                pool = _topic_pool(ch, topic, need, mats_dir, aspect, log, visual=visual)
                 pool = [p for p in pool
                         if os.path.basename(p) not in
                         {os.path.basename(c) for c in scene_clips if c}]
@@ -214,7 +234,7 @@ def make_video(ch, topic, kind, work_dir):
         log("Посценовых клипов мало — ухожу на общий подбор")
 
     # Проход 2 (запасной): общий подбор по теме + категории
-    mats = _topic_pool(ch, topic, need, mats_dir, aspect, log)
+    mats = _topic_pool(ch, topic, need, mats_dir, aspect, log, visual=visual)
     if not mats:
         raise RuntimeError("Не удалось скачать ни одного клипа")
     log(f"Итого клипов для монтажа: {len(mats)}")
