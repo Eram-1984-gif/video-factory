@@ -173,8 +173,9 @@ def _pixabay_search(query, key, per_page=50):
     return _get_json(url).get("hits", [])
 
 
-def _candidates(hits, tag_words, want_portrait, seen_ids):
-    """Отфильтрованные и отсортированные кандидаты из выдачи Pixabay."""
+def _candidates(hits, tag_words, want_portrait, seen_ids, required_tags=None):
+    """Отфильтрованные и отсортированные кандидаты из выдачи Pixabay.
+    tag_words проверяют содержимое сцены, required_tags — главный объект темы."""
     import re as _re
     out = []
     for hit in hits:
@@ -183,11 +184,17 @@ def _candidates(hits, tag_words, want_portrait, seen_ids):
             continue
         seen_ids.add(vid)
         tags = (hit.get("tags") or "").lower()
-        if tag_words:
-            # Совпадение по целому слову: 'ant' ≠ 'elephant'
-            if not any(_re.search(r"\b" + _re.escape(w) + r"\b", tags)
-                       for w in tag_words):
-                continue
+
+        def has_any(words):
+            return any(_re.search(r"\b" + _re.escape(w) + r"\b", tags)
+                       for w in words or [])
+
+        # Совпадение по целому слову: 'ant' ≠ 'elephant'. Если заданы обе
+        # группы, клип обязан пройти и фильтр сцены, и фильтр темы.
+        if tag_words and not has_any(tag_words):
+            continue
+        if required_tags and not has_any(required_tags):
+            continue
         dur = hit.get("duration", 0)
         if not isinstance(dur, (int, float)) or dur < 3:
             continue
@@ -204,8 +211,9 @@ def _candidates(hits, tag_words, want_portrait, seen_ids):
     return out
 
 
-def fetch_scene_clip(scene, dest_dir, used_ids=None, aspect="9:16", log=print):
-    """Один клип строго под сцену: её поисковые фразы + фильтр её тегов.
+def fetch_scene_clip(scene, dest_dir, used_ids=None, aspect="9:16", log=print,
+                     required_tags=None):
+    """Один клип строго под сцену и главный объект темы.
     Возвращает путь к файлу или None, если ничего не подошло."""
     key = os.environ.get("PIXABAY_KEY")
     if not key:
@@ -221,7 +229,7 @@ def fetch_scene_clip(scene, dest_dir, used_ids=None, aspect="9:16", log=print):
             log(f"  сцена: поиск '{q}' не удался: {e}")
             continue
         cands += _candidates(hits, scene.get("must_tags", []),
-                             want_portrait, seen)
+                             want_portrait, seen, required_tags=required_tags)
     cands.sort(key=lambda x: (x[0], x[1]), reverse=True)
     if used_ids is None:
         used_ids = set()
