@@ -224,14 +224,16 @@ def make_video(ch, topic, kind, work_dir):
 
 
 def publish_extra(path, meta, kind, ch, stamp, topic, log=print):
-    """Архив в GitHub-релиз + VK + RuTube + черновик TikTok.
-    Всё мягко: ошибка любой площадки не роняет прогон."""
+    """Независимая публикация в архив, VK, RuTube, TikTok и Telegram.
+    Возвращает (результаты, ошибки): сбой одной площадки не мешает остальным."""
+    platforms, errors = {}, {}
     asset_url = None
     if os.environ.get("GITHUB_TOKEN"):
         try:
             from pipeline import gh_release
             asset_url = gh_release.upload_asset(
                 path, f"{stamp}_{topic['id']}_{kind}.mp4", log=log)
+            platforms[f"github_{kind}"] = asset_url
             # Текст с тегами для ручной публикации черновика в TikTok —
             # домашняя синхронизация заберёт его вместе с видео
             caption = (meta["title"] + "\n\n" + meta["description"]
@@ -243,30 +245,45 @@ def publish_extra(path, meta, kind, ch, stamp, topic, log=print):
             gh_release.upload_asset(
                 cap, f"{stamp}_{topic['id']}_{kind}_caption.txt", log=log)
         except Exception as e:
+            errors[f"github_{kind}"] = str(e)[:700]
             log(f"Архив GitHub ({kind}): {e}")
     if ch.get("vk_group") and os.environ.get("VK_TOKEN"):
         try:
             from pipeline import vk_upload
-            vk_upload.upload(path, meta, ch["vk_group"], log=log)
+            result = vk_upload.upload(path, meta, ch["vk_group"], log=log)
+            platforms[f"vk_{kind}"] = result or "ok"
         except Exception as e:
+            errors[f"vk_{kind}"] = str(e)[:700]
             log(f"VK ({kind}): {e}")
-    if ch.get("rutube") and asset_url and os.environ.get("RUTUBE_TOKEN"):
-        try:
-            from pipeline import rutube_upload
-            rutube_upload.upload(asset_url, meta, log=log)
-        except Exception as e:
-            log(f"RuTube ({kind}): {e}")
+    if ch.get("rutube") and os.environ.get("RUTUBE_TOKEN"):
+        if asset_url:
+            try:
+                from pipeline import rutube_upload
+                result = rutube_upload.upload(asset_url, meta, log=log)
+                platforms[f"rutube_{kind}"] = result or "ok"
+            except Exception as e:
+                errors[f"rutube_{kind}"] = str(e)[:700]
+                log(f"RuTube ({kind}): {e}")
+        else:
+            errors[f"rutube_{kind}"] = "Нет ссылки на архив GitHub для загрузки"
+            log(f"RuTube ({kind}): пропущен, потому что архив GitHub недоступен")
     if kind == "shorts" and os.environ.get("TIKTOK_TOKEN"):
         try:
             from pipeline import tiktok_upload
-            tiktok_upload.upload_draft(path, log=log)
+            result = tiktok_upload.upload_draft(path, log=log)
+            platforms["tiktok_shorts"] = result or "ok"
         except Exception as e:
+            errors["tiktok_shorts"] = str(e)[:700]
             log(f"TikTok ({kind}): {e}")
-    try:
-        from pipeline import telegram_notify
-        telegram_notify.send_caption(kind, meta, log=log)
-    except Exception as e:
-        log(f"Telegram ({kind}): {e}")
+    if os.environ.get("TG_BOT_TOKEN") and os.environ.get("TG_CHAT_ID"):
+        try:
+            from pipeline import telegram_notify
+            result = telegram_notify.send_video(kind, path, meta, log=log)
+            platforms[f"telegram_{kind}"] = result or "ok"
+        except Exception as e:
+            errors[f"telegram_{kind}"] = str(e)[:700]
+            log(f"Telegram ({kind}): {e}")
+    return platforms, errors
 
 
 def run(channel, dry=False, test=False, no_long=False, force=False):
@@ -283,17 +300,18 @@ def run(channel, dry=False, test=False, no_long=False, force=False):
 
     yt = None
     if not dry and not test:
-        # Проверяем refresh token ДО сценария, TTS и рендера. Иначе Facts может
-        # потратить 15 минут на готовый ролик и лишь потом упасть с invalid_grant.
+        # YouTube — только одна из площадок. Проверяем доступ заранее для
+        # диагностики и подбора трендов, но не останавливаем остальные публикации.
         try:
             yt = youtube.get_service(ch["token_env"])
+            log(f"YouTube: доступ {ch['token_env']} проверен до генерации")
         except Exception as e:
-            raise RuntimeError(
-                f"YouTube-доступ {ch['token_env']} недействителен. Рендер не запускался. "
-                f"Перевыпустите токен и обновите одноимённый секрет: {e}") from e
-        log(f"YouTube: доступ {ch['token_env']} проверен до генерации")
-        if ch["scout"]:
+            log(f"YouTube: доступ {ch['token_env']} недействителен: {e}. "
+                "Продолжаю рендер и публикацию на остальные площадки")
+        if ch["scout"] and yt:
             data = trend_scout.reorder_topics(data, yt, log=log)
+        elif ch["scout"]:
+            log("Подбор трендов YouTube пропущен: использую исходный порядок тем")
 
     topic = next((t for t in data["topics"] if not t.get("used")), None)
     if not topic:
@@ -313,13 +331,28 @@ def run(channel, dry=False, test=False, no_long=False, force=False):
                                   encoding="utf-8"), ensure_ascii=False, indent=2)
     log(f"Название: {meta['title']}")
 
-    urls = {}
+    urls, platforms, errors = {}, {}, {}
+
+    def publish_version(path, version_meta, kind):
+        """YouTube и остальные площадки изолированы друг от друга."""
+        video_id = None
+        try:
+            video_id = youtube.upload(
+                path, version_meta, ch["token_env"], ch["category_id"],
+                extra_tags=ch["fallback_tags"], log=log)
+            urls[kind] = f"https://youtu.be/{video_id}"
+        except Exception as e:
+            errors[f"youtube_{kind}"] = str(e)[:700]
+            log(f"YouTube ({kind}): {e}. Продолжаю остальные публикации")
+        published, failed = publish_extra(
+            path, version_meta, kind, ch, stamp, topic, log=log)
+        platforms.update(published)
+        errors.update(failed)
+        return video_id
+
     shorts = make_video(ch, topic, "shorts", work_dir)
     if not test:
-        vid = youtube.upload(shorts, meta, ch["token_env"], ch["category_id"],
-                             extra_tags=ch["fallback_tags"], log=log)
-        urls["shorts"] = f"https://youtu.be/{vid}"
-        publish_extra(shorts, meta, "shorts", ch, stamp, topic, log=log)
+        vid = publish_version(shorts, meta, "shorts")
     else:
         vid = None
         log("ТЕСТОВЫЙ РЕЖИМ: на площадки не загружаем")
@@ -331,13 +364,9 @@ def run(channel, dry=False, test=False, no_long=False, force=False):
         try:
             full = make_video(ch, topic, "long", work_dir)
             if not test:
-                vid2 = youtube.upload(full, meta_long, ch["token_env"],
-                                      ch["category_id"],
-                                      extra_tags=ch["fallback_tags"], log=log)
-                urls["long"] = f"https://youtu.be/{vid2}"
-                publish_extra(full, meta_long, "long", ch, stamp, topic,
-                              log=log)
+                publish_version(full, meta_long, "long")
         except Exception as e:
+            errors["long"] = str(e)[:700]
             log(f"Длинная версия не удалась (шортс уже готов): {e}")
 
     if not test:
@@ -347,9 +376,15 @@ def run(channel, dry=False, test=False, no_long=False, force=False):
             topic["video_id"] = vid
         json.dump(data, open(ch["topics"], "w", encoding="utf-8"),
                   ensure_ascii=False, indent=2)
-        # Только финальный маркер запрещает повторы. Неуспешный запуск можно повторить.
-        gh_release.mark_daily_success(channel, day, topic["id"], urls, log=log)
-    log("Готово: " + ("; ".join(f"{k}: {v}" for k, v in urls.items()) or "тест"))
+        # Маркер защищает день от повторной генерации, а status/errors показывают,
+        # какие площадки действительно приняли ролик, а какие завершились ошибкой.
+        gh_release.mark_daily_success(
+            channel, day, topic["id"], urls,
+            platforms=platforms, errors=errors, log=log)
+    result = "; ".join(f"{k}: {v}" for k, v in urls.items()) or "без YouTube"
+    if errors:
+        result += "; ошибки: " + ", ".join(sorted(errors))
+    log("Готово: " + (result if not test else "тест"))
 
 
 def main():
