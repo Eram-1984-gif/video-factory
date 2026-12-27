@@ -78,7 +78,9 @@
       "id": "mov-010",
       "category": "facts",
       "subject": "«Гарри Поттер»: 8 фактов о съёмках, которые удивят даже фанатов",
-      "used": false
+      "used": true,
+      "used_at": "2026-12-27 13:53",
+      "video_id": "o5_-gpBGsPA"
     },
     {
       "id": "mov-011",
