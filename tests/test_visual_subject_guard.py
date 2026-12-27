@@ -1,5 +1,6 @@
+import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from pipeline import run_daily, stock_fetch
 
@@ -15,6 +16,11 @@ def _hit(video_id, tags):
     return {"id": video_id, "tags": tags, "duration": 10,
             "videos": {"medium": {"url": f"https://video.test/{video_id}.mp4",
                                   "width": 720, "height": 1280}}}
+
+
+def _scene(subject="Выдры"):
+    return {"text": subject, "queries": ["otter paws"],
+            "must_tags": ["paws"], "duration": 5}
 
 
 class VisualSubjectGuardTests(unittest.TestCase):
@@ -33,7 +39,7 @@ class VisualSubjectGuardTests(unittest.TestCase):
                 self.assertTrue(channel.get("strict_topic_visuals"))
 
     def test_strict_pool_never_falls_back_to_general_category(self):
-        for name, (category, subject, required, _generic, _scene) in CHANNEL_CASES.items():
+        for name, (category, subject, required, _generic, _scene_tag) in CHANNEL_CASES.items():
             with self.subTest(channel=name), \
                  patch.object(stock_fetch, "fetch_clips", return_value=[]) as fetch:
                 result = run_daily._topic_pool(
@@ -46,14 +52,19 @@ class VisualSubjectGuardTests(unittest.TestCase):
                 self.assertEqual(fetch.call_args.args[0], [required])
                 self.assertEqual(fetch.call_args.args[1], [required])
 
-    def test_strict_pool_fails_instead_of_using_untagged_visuals(self):
-        for name, (category, subject, _required, _generic, _scene) in CHANNEL_CASES.items():
+    def test_missing_subject_tags_continue_with_category_and_all_sources(self):
+        for name, (category, subject, _required, _generic, _scene_tag) in CHANNEL_CASES.items():
+            channel = run_daily.CHANNELS[name]
             with self.subTest(channel=name), \
-                 self.assertRaisesRegex(RuntimeError, "обязательные теги"):
-                run_daily._topic_pool(
-                    run_daily.CHANNELS[name],
-                    {"id": f"{name}-test", "category": category, "subject": subject},
+                 patch.object(stock_fetch, "fetch_clips",
+                              return_value=["/tmp/fallback.mp4"]) as fetch:
+                result = run_daily._topic_pool(
+                    channel, {"id": f"{name}-test", "category": category, "subject": subject},
                     60, "/tmp/mats", "9:16", lambda _msg: None, visual=([], []))
+                self.assertEqual(result, ["/tmp/fallback.mp4"])
+                self.assertEqual(fetch.call_args.args[0],
+                                 [t.strip() for t in channel["terms"][category].split(",")])
+                self.assertEqual(fetch.call_args.args[1], channel["tags"][category])
 
     def test_every_scene_of_every_channel_receives_main_subject_filter(self):
         for name, (_category, subject, required, generic, scene_tag) in CHANNEL_CASES.items():
@@ -72,6 +83,66 @@ class VisualSubjectGuardTests(unittest.TestCase):
                     run_daily.make_video(run_daily.CHANNELS[name],
                                          {"subject": subject}, "shorts", "/tmp/work")
                 self.assertEqual(fetch.call_args.kwargs["required_tags"], [required])
+
+    def test_unknown_main_subject_does_not_stop_scene_generation(self):
+        for name, (_category, subject, _required, _generic, _scene_tag) in CHANNEL_CASES.items():
+            with self.subTest(channel=name), \
+                 patch.object(run_daily.gemini, "make_script", return_value="текст"), \
+                 patch.object(run_daily.tts, "synthesize"), \
+                 patch.object(run_daily.stock_fetch, "clip_duration", return_value=10), \
+                 patch.object(run_daily.gemini, "make_visual_queries", return_value=([], [])), \
+                 patch.object(run_daily.gemini, "make_scene_plan", return_value=[_scene(subject)]), \
+                 patch.object(run_daily.stock_fetch, "fetch_scene_clip",
+                              side_effect=RuntimeError("scene provider reached")) as fetch:
+                with self.assertRaisesRegex(RuntimeError, "scene provider reached"):
+                    run_daily.make_video(run_daily.CHANNELS[name],
+                                         {"subject": subject}, "shorts", "/tmp/work")
+                self.assertIsNone(fetch.call_args.kwargs["required_tags"])
+
+    def test_photo_candidates_keep_scene_and_subject_filters(self):
+        hits = [stock_fetch._photo("test", 1, "https://img.test/cat.jpg", 720, 1280,
+                                   "cat, paws, animal", "cat"),
+                stock_fetch._photo("test", 2, "https://img.test/otter.jpg", 720, 1280,
+                                   "otter, paws, animal", "otter")]
+        candidates = stock_fetch._photo_candidates(
+            hits, ["paws"], True, set(), required_tags=["otter"])
+        self.assertEqual([h["id"] for h in candidates], ["test_2"])
+
+    def test_photo_provider_chain_continues_after_service_failure(self):
+        def broken(*_args, **_kwargs):
+            raise RuntimeError("HTTP 429")
+
+        photo = stock_fetch._photo("working", 2, "https://img.test/otter.jpg",
+                                   720, 1280, "otter, paws", "credit")
+        working = Mock(return_value=[photo])
+        with patch.object(stock_fetch, "_photo_sources",
+                          return_value=[("Broken", broken), ("Working", working)]), \
+             patch.object(stock_fetch, "_photo_to_clip", return_value="/tmp/photo.mp4"):
+            paths, total = stock_fetch._fetch_photos(
+                ["otter"], ["paws"], "/tmp/mats", required_tags=["otter"],
+                log=lambda _msg: None)
+        self.assertEqual(paths, ["/tmp/photo.mp4"])
+        self.assertEqual(total, stock_fetch.PHOTO_SECONDS)
+        working.assert_called_once()
+
+    def test_scene_switches_from_empty_video_search_to_photos(self):
+        with patch.dict(os.environ, {"PIXABAY_KEY": "test"}), \
+             patch.object(stock_fetch, "_pixabay_search", return_value=[]), \
+             patch.object(stock_fetch, "_fetch_photos",
+                          return_value=(["/tmp/photo.mp4"], 8)) as photos:
+            result = stock_fetch.fetch_scene_clip(
+                _scene(), "/tmp/mats", required_tags=["otter"], log=lambda _msg: None)
+        self.assertEqual(result, "/tmp/photo.mp4")
+        self.assertEqual(photos.call_args.kwargs["required_tags"], ["otter"])
+
+    def test_general_pool_can_use_photos_without_pixabay_key(self):
+        with patch.dict(os.environ, {}, clear=True), \
+             patch.object(stock_fetch, "_fetch_photos",
+                          return_value=(["/tmp/photo.mp4"], 8)) as photos:
+            result = stock_fetch.fetch_clips(
+                ["otter"], ["otter"], 30, "/tmp/mats", log=lambda _msg: None)
+        self.assertEqual(result, ["/tmp/photo.mp4"])
+        self.assertEqual(photos.call_args.args[0], ["otter"])
 
 
 if __name__ == "__main__":

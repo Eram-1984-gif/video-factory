@@ -1,11 +1,14 @@
 # -*- coding: utf-8 -*-
-"""Загрузчик стоковых клипов с Pixabay с проверкой тегов и яркости.
-Ключ берётся из переменной окружения PIXABAY_KEY."""
-import json, os, shutil, subprocess, time, urllib.parse, urllib.request
+"""Визуальные материалы с проверкой тегов и яркости.
 
-UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                    "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"}
+Сначала используются видео Pixabay. Если их нет или они не подходят, фотографии
+из нескольких источников превращаются в короткие MP4-фрагменты. Сбой одного
+сервиса не останавливает поиск в остальных."""
+import html, json, os, re, shutil, subprocess, time, urllib.parse, urllib.request
+
+UA = {"User-Agent": "VideoFactory/1.0 (https://github.com/Eram-1984-gif/video-factory)"}
 MIN_BRIGHTNESS = 45  # средняя яркость кадра 0-255; ниже — почти чёрное видео
+PHOTO_SECONDS = 8.0
 
 _STATIC_URLS = [
     "https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz",
@@ -28,7 +31,6 @@ def _ensure_ffmpeg():
     if ff and fp:
         return ff, fp
     if os.name == "nt":
-        # ffmpeg из комплекта MoneyPrinterTurbo (лежит рядом с репо)
         mpt_tools = os.path.join(
             os.path.dirname(os.path.dirname(os.path.dirname(
                 os.path.abspath(__file__)))),
@@ -66,7 +68,6 @@ def _ensure_ffmpeg():
             os.chmod(found[0], 0o755)
             os.chmod(found[1], 0o755)
             return found
-    # Последний шанс: пакетный менеджер (GitHub runner даёт sudo)
     try:
         print("Пробую установить ffmpeg через apt...", flush=True)
         subprocess.run(["sudo", "apt-get", "update", "-qq"], timeout=300)
@@ -90,11 +91,14 @@ def _bins():
     return FFMPEG, FFPROBE
 
 
-def _get_json(url, tries=4):
+def _get_json(url, tries=4, headers=None, timeout=30):
+    request_headers = dict(UA)
+    if headers:
+        request_headers.update(headers)
     for i in range(tries):
         try:
-            req = urllib.request.Request(url, headers=UA)
-            with urllib.request.urlopen(req, timeout=30) as r:
+            req = urllib.request.Request(url, headers=request_headers)
+            with urllib.request.urlopen(req, timeout=timeout) as r:
                 return json.loads(r.read().decode("utf-8"))
         except Exception:
             if i == tries - 1:
@@ -102,7 +106,7 @@ def _get_json(url, tries=4):
             time.sleep(5)
 
 
-def _download(url, dest, tries=4):
+def _download(url, dest, tries=4, min_bytes=50000):
     for i in range(tries):
         try:
             req = urllib.request.Request(url, headers=UA)
@@ -112,10 +116,12 @@ def _download(url, dest, tries=4):
                     if not chunk:
                         break
                     f.write(chunk)
-            if os.path.getsize(dest) > 50000:
+            if os.path.getsize(dest) >= min_bytes:
                 return True
         except Exception:
-            time.sleep(5)
+            pass
+        if i + 1 < tries:
+            time.sleep(3)
     if os.path.exists(dest):
         os.remove(dest)
     return False
@@ -123,7 +129,6 @@ def _download(url, dest, tries=4):
 
 def _brightness(path):
     """Средняя яркость кадра из конца клипа. None — не удалось измерить."""
-    import re as _re
     try:
         ffmpeg, _ = _bins()
         r = subprocess.run(
@@ -132,7 +137,7 @@ def _brightness(path):
              "-f", "null", "-"],
             capture_output=True, text=True, encoding="utf-8",
             errors="replace", timeout=60)
-        m = _re.findall(r"YAVG:([\d.]+)", r.stderr or "")
+        m = re.findall(r"YAVG:([\d.]+)", r.stderr or "")
         if m:
             return float(m[-1])
     except Exception:
@@ -142,7 +147,6 @@ def _brightness(path):
 
 def clip_duration(path):
     ffmpeg, ffprobe = _bins()
-    # Способ 1: ffprobe
     try:
         r = subprocess.run([ffprobe, "-v", "error", "-show_entries",
                             "format=duration", "-of", "csv=p=0", path],
@@ -152,13 +156,11 @@ def clip_duration(path):
             return float(val)
     except Exception:
         pass
-    # Способ 2: парсим "Duration: HH:MM:SS.xx" из stderr ffmpeg
     try:
-        import re as _re
         r = subprocess.run([ffmpeg, "-i", path],
                            capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=30)
-        m = _re.search(r"Duration: (\d+):(\d+):([\d.]+)", r.stderr or "")
+        m = re.search(r"Duration: (\d+):(\d+):([\d.]+)", r.stderr or "")
         if m:
             return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
     except Exception:
@@ -173,10 +175,14 @@ def _pixabay_search(query, key, per_page=50):
     return _get_json(url).get("hits", [])
 
 
+def _has_any_tag(tags, words):
+    return any(re.search(r"\b" + re.escape(w.lower()) + r"\b", tags)
+               for w in words or [])
+
+
 def _candidates(hits, tag_words, want_portrait, seen_ids, required_tags=None):
-    """Отфильтрованные и отсортированные кандидаты из выдачи Pixabay.
+    """Отфильтрованные кандидаты Pixabay Video.
     tag_words проверяют содержимое сцены, required_tags — главный объект темы."""
-    import re as _re
     out = []
     for hit in hits:
         vid = hit.get("id")
@@ -184,16 +190,9 @@ def _candidates(hits, tag_words, want_portrait, seen_ids, required_tags=None):
             continue
         seen_ids.add(vid)
         tags = (hit.get("tags") or "").lower()
-
-        def has_any(words):
-            return any(_re.search(r"\b" + _re.escape(w) + r"\b", tags)
-                       for w in words or [])
-
-        # Совпадение по целому слову: 'ant' ≠ 'elephant'. Если заданы обе
-        # группы, клип обязан пройти и фильтр сцены, и фильтр темы.
-        if tag_words and not has_any(tag_words):
+        if tag_words and not _has_any_tag(tags, tag_words):
             continue
-        if required_tags and not has_any(required_tags):
+        if required_tags and not _has_any_tag(tags, required_tags):
             continue
         dur = hit.get("duration", 0)
         if not isinstance(dur, (int, float)) or dur < 3:
@@ -211,18 +210,300 @@ def _candidates(hits, tag_words, want_portrait, seen_ids, required_tags=None):
     return out
 
 
+def _photo(provider, pid, url, width, height, tags, credit, **extra):
+    item = {"id": f"{provider}_{pid}", "provider": provider, "url": url,
+            "width": width or 0, "height": height or 0,
+            "tags": (tags or "").lower(), "credit": credit or provider}
+    item.update(extra)
+    return item
+
+
+def _pixabay_photo_search(query, per_page=30, portrait=True):
+    key = os.environ.get("PIXABAY_KEY")
+    if not key:
+        return []
+    params = urllib.parse.urlencode({
+        "key": key, "q": query, "per_page": per_page, "image_type": "photo",
+        "safesearch": "true", "orientation": "vertical" if portrait else "horizontal"})
+    hits = _get_json("https://pixabay.com/api/?" + params, tries=2, timeout=20).get("hits", [])
+    out = []
+    for h in hits:
+        url = h.get("largeImageURL") or h.get("webformatURL")
+        if url:
+            out.append(_photo(
+                "pixabay", h.get("id"), url, h.get("imageWidth"), h.get("imageHeight"),
+                h.get("tags"), f"{h.get('user', 'Pixabay')} / Pixabay: {h.get('pageURL', '')}"))
+    return out
+
+
+def _pexels_photo_search(query, per_page=30, portrait=True):
+    key = os.environ.get("PEXELS_KEY")
+    if not key:
+        return []
+    params = urllib.parse.urlencode({
+        "query": query, "per_page": min(per_page, 80),
+        "orientation": "portrait" if portrait else "landscape", "size": "medium"})
+    data = _get_json("https://api.pexels.com/v1/search?" + params, tries=2,
+                     headers={"Authorization": key}, timeout=20)
+    out = []
+    for h in data.get("photos", []):
+        src = h.get("src") or {}
+        url = src.get("large2x") or src.get("large") or src.get("original")
+        if url:
+            out.append(_photo(
+                "pexels", h.get("id"), url, h.get("width"), h.get("height"), h.get("alt"),
+                f"{h.get('photographer', 'Автор')} / Pexels: {h.get('url', '')}"))
+    return out
+
+
+def _unsplash_photo_search(query, per_page=30, portrait=True):
+    key = os.environ.get("UNSPLASH_ACCESS_KEY") or os.environ.get("UNSPLASH_KEY")
+    if not key:
+        return []
+    params = urllib.parse.urlencode({
+        "query": query, "per_page": min(per_page, 30), "content_filter": "high",
+        "orientation": "portrait" if portrait else "landscape"})
+    data = _get_json("https://api.unsplash.com/search/photos?" + params, tries=2,
+                     headers={"Authorization": "Client-ID " + key}, timeout=20)
+    out = []
+    for h in data.get("results", []):
+        urls, links = h.get("urls") or {}, h.get("links") or {}
+        url = urls.get("regular") or urls.get("full")
+        if not url:
+            continue
+        user = h.get("user") or {}
+        tags = " ".join([h.get("alt_description") or "", h.get("description") or ""] +
+                        [t.get("name", "") for t in h.get("tags") or []])
+        item = _photo(
+            "unsplash", h.get("id"), url, h.get("width"), h.get("height"), tags,
+            f"{user.get('name', 'Автор')} / Unsplash: {links.get('html', '')}",
+            download_location=links.get("download_location"), access_key=key)
+        out.append(item)
+    return out
+
+
+def _openverse_photo_search(query, per_page=30, portrait=True):
+    params = urllib.parse.urlencode({
+        "q": query, "page_size": min(per_page, 50), "mature": "false",
+        "aspect_ratio": "tall" if portrait else "wide"})
+    headers = {}
+    token = os.environ.get("OPENVERSE_TOKEN")
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    data = _get_json("https://api.openverse.org/v1/images/?" + params, tries=2,
+                     headers=headers, timeout=20)
+    out = []
+    for h in data.get("results", []):
+        url = h.get("url") or h.get("thumbnail")
+        if not url:
+            continue
+        tags = " ".join([h.get("title") or ""] +
+                        [t.get("name", "") for t in h.get("tags") or []])
+        license_name = " ".join(str(x or "") for x in
+                                (h.get("license"), h.get("license_version"))).strip()
+        credit = (f"{h.get('title') or 'Изображение'} — {h.get('creator') or 'автор не указан'}, "
+                  f"{license_name or 'лицензия на странице источника'}: "
+                  f"{h.get('foreign_landing_url') or h.get('url')} {h.get('license_url') or ''}")
+        out.append(_photo("openverse", h.get("id"), url, h.get("width"), h.get("height"),
+                          tags, credit))
+    return out
+
+
+def _wikimedia_photo_search(query, per_page=30, portrait=True):
+    params = urllib.parse.urlencode({
+        "action": "query", "format": "json", "formatversion": "2",
+        "generator": "search", "gsrsearch": query + " filetype:bitmap",
+        "gsrnamespace": "6", "gsrlimit": min(per_page, 50), "prop": "imageinfo",
+        "iiprop": "url|size|mime", "iiurlwidth": "1600"})
+    data = _get_json("https://commons.wikimedia.org/w/api.php?" + params, tries=2, timeout=20)
+    pages = (data.get("query") or {}).get("pages") or []
+    out = []
+    for h in pages:
+        info = (h.get("imageinfo") or [{}])[0]
+        if info.get("mime") not in ("image/jpeg", "image/png", "image/webp"):
+            continue
+        url = info.get("thumburl") or info.get("url")
+        if not url:
+            continue
+        title = h.get("title") or "Wikimedia Commons"
+        out.append(_photo(
+            "wikimedia", h.get("pageid"), url,
+            info.get("thumbwidth") or info.get("width"),
+            info.get("thumbheight") or info.get("height"), title,
+            f"{title} / Wikimedia Commons: {info.get('descriptionurl', '')}"))
+    return out
+
+
+def _wordpress_photo_search(query, per_page=30, portrait=True):
+    params = urllib.parse.urlencode({
+        "search": query, "per_page": min(per_page, 50), "_embed": "1"})
+    data = _get_json("https://wordpress.org/photos/wp-json/wp/v2/photos?" + params,
+                     tries=2, timeout=20)
+    out = []
+    for h in data if isinstance(data, list) else []:
+        embedded = h.get("_embedded") or {}
+        media = (embedded.get("wp:featuredmedia") or [{}])[0]
+        details = media.get("media_details") or {}
+        sizes = details.get("sizes") or {}
+        large = sizes.get("large") or sizes.get("full") or {}
+        url = large.get("source_url") or media.get("link")
+        if not url:
+            continue
+        plain = html.unescape(re.sub(r"<[^>]+>", " ", (h.get("content") or {}).get("rendered", "")))
+        terms = []
+        for group in embedded.get("wp:term") or []:
+            terms += [t.get("name", "") for t in group if t.get("taxonomy") == "photo_tag"]
+        author = (embedded.get("author") or [{}])[0].get("name", "Автор")
+        title = html.unescape((h.get("title") or {}).get("rendered", ""))
+        out.append(_photo(
+            "wordpress", h.get("id"), url, large.get("width") or details.get("width"),
+            large.get("height") or details.get("height"),
+            " ".join([title, plain] + terms),
+            f"{author} / WordPress Photo Directory: {h.get('link', '')}"))
+    return out
+
+
+def _photo_sources():
+    """Источники по очереди. Закрытые сервисы включаются только при наличии ключа."""
+    sources = []
+    if os.environ.get("PIXABAY_KEY"):
+        sources.append(("Pixabay Photos", _pixabay_photo_search))
+    if os.environ.get("PEXELS_KEY"):
+        sources.append(("Pexels", _pexels_photo_search))
+    if os.environ.get("UNSPLASH_ACCESS_KEY") or os.environ.get("UNSPLASH_KEY"):
+        sources.append(("Unsplash", _unsplash_photo_search))
+    sources += [("Openverse", _openverse_photo_search),
+                ("Wikimedia Commons", _wikimedia_photo_search),
+                ("WordPress Photos", _wordpress_photo_search)]
+    return sources
+
+
+def _photo_candidates(hits, tag_words, want_portrait, seen_ids, required_tags=None):
+    out = []
+    for hit in hits:
+        pid = hit.get("id")
+        if not pid or pid in seen_ids or not hit.get("url"):
+            continue
+        seen_ids.add(pid)
+        tags = (hit.get("tags") or "").lower()
+        if tag_words and not _has_any_tag(tags, tag_words):
+            continue
+        if required_tags and not _has_any_tag(tags, required_tags):
+            continue
+        w, h = hit.get("width") or 0, hit.get("height") or 0
+        if w and h and min(w, h) < 500:
+            continue
+        score = 1 if w and h and (h > w) == want_portrait else 0
+        item = dict(hit)
+        item["_score"] = score
+        out.append(item)
+    out.sort(key=lambda x: (x["_score"], x.get("height") or 0), reverse=True)
+    return out
+
+
+def _image_to_clip(image_path, dest, aspect, seconds=PHOTO_SECONDS):
+    """Фотография → MP4, чтобы остальной монтаж работал без отдельной ветки."""
+    ffmpeg, _ = _bins()
+    w, h = (720, 1280) if aspect == "9:16" else (1280, 720)
+    vf = (f"scale={w}:{h}:force_original_aspect_ratio=increase,"
+          f"crop={w}:{h},fps=30,setsar=1,format=yuv420p")
+    cmd = [ffmpeg, "-y", "-v", "error", "-loop", "1", "-i", image_path,
+           "-t", f"{seconds:.2f}", "-vf", vf, "-an", "-c:v", "libx264",
+           "-preset", "veryfast", "-crf", "21", "-movflags", "+faststart", dest]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+        if r.returncode == 0 and os.path.exists(dest) and os.path.getsize(dest) > 5000:
+            return True
+    except Exception:
+        pass
+    if os.path.exists(dest):
+        os.remove(dest)
+    return False
+
+
+def _save_credit(dest_dir, hit):
+    path = os.path.join(dest_dir, "visual_credits.txt")
+    line = f"{hit.get('provider')}: {hit.get('credit')}\n"
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(line)
+
+
+def _photo_to_clip(hit, dest_dir, aspect, prefix="scene"):
+    pid = re.sub(r"[^A-Za-z0-9_.-]", "_", str(hit.get("id")))
+    ext = os.path.splitext(urllib.parse.urlparse(hit["url"]).path)[1].lower()
+    if ext not in (".jpg", ".jpeg", ".png", ".webp"):
+        ext = ".jpg"
+    image = os.path.join(dest_dir, f"{prefix}_{pid}{ext}")
+    dest = os.path.join(dest_dir, f"{prefix}_{pid}.mp4")
+    if hit.get("download_location"):
+        try:
+            _get_json(hit["download_location"], tries=1,
+                      headers={"Authorization": "Client-ID " + hit["access_key"]}, timeout=15)
+        except Exception:
+            pass
+    if not _download(hit["url"], image, tries=2, min_bytes=10000):
+        return None
+    try:
+        if not _image_to_clip(image, dest, aspect):
+            return None
+        bright = _brightness(dest)
+        if bright is not None and bright < MIN_BRIGHTNESS:
+            os.remove(dest)
+            return None
+        _save_credit(dest_dir, hit)
+        return dest
+    finally:
+        if os.path.exists(image):
+            os.remove(image)
+
+
+def _fetch_photos(queries, tag_words, dest_dir, aspect="9:16", required_tags=None,
+                  used_ids=None, max_photos=1, need_seconds=PHOTO_SECONDS,
+                  prefix="scene", log=print):
+    """Перебирает сервисы и скачивает подходящие фото. Возвращает (пути, секунды)."""
+    os.makedirs(dest_dir, exist_ok=True)
+    want_portrait = aspect == "9:16"
+    used_ids = used_ids if used_ids is not None else set()
+    seen = set()
+    paths, total = [], 0.0
+    for provider, search in _photo_sources():
+        candidates = []
+        for q in queries:
+            try:
+                hits = search(q, per_page=30, portrait=want_portrait)
+            except Exception as e:
+                log(f"  {provider}: поиск '{q}' не удался: {e}")
+                continue
+            candidates += _photo_candidates(hits, tag_words, want_portrait, seen,
+                                            required_tags=required_tags)
+        candidates.sort(key=lambda x: (x["_score"], x.get("height") or 0), reverse=True)
+        for hit in candidates[:max(6, max_photos * 2)]:
+            if hit["id"] in used_ids:
+                continue
+            path = _photo_to_clip(hit, dest_dir, aspect, prefix=prefix)
+            if not path:
+                continue
+            used_ids.add(hit["id"])
+            paths.append(path)
+            total += PHOTO_SECONDS
+            log(f"  {provider}: фото {hit['id']} → видеофрагмент ({hit.get('tags', '')[:60]})")
+            if len(paths) >= max_photos or total >= need_seconds:
+                return paths, total
+    return paths, total
+
+
 def fetch_scene_clip(scene, dest_dir, used_ids=None, aspect="9:16", log=print,
                      required_tags=None):
     """Один клип строго под сцену и главный объект темы.
-    Возвращает путь к файлу или None, если ничего не подошло."""
+    Видео Pixabay → фотографии из цепочки источников. None — ничего не подошло."""
     key = os.environ.get("PIXABAY_KEY")
-    if not key:
-        raise RuntimeError("Не задан PIXABAY_KEY")
     os.makedirs(dest_dir, exist_ok=True)
     want_portrait = aspect == "9:16"
     seen = set()
     cands = []
-    for q in scene.get("queries", []):
+    if not key:
+        log("  Pixabay Video пропущен: нет PIXABAY_KEY; переключаюсь на другие источники")
+    for q in scene.get("queries", []) if key else []:
         try:
             hits = _pixabay_search(q, key, per_page=30)
         except Exception as e:
@@ -247,23 +528,28 @@ def fetch_scene_clip(scene, dest_dir, used_ids=None, aspect="9:16", log=print,
         used_ids.add(vid)
         log(f"  сцена «{scene['text'][:45]}…» → клип {vid} ({tags})")
         return dest
-    log(f"  сцена «{scene['text'][:45]}…» — клипов не нашлось")
+    photos, _ = _fetch_photos(
+        scene.get("queries", []), scene.get("must_tags", []), dest_dir, aspect,
+        required_tags=required_tags, used_ids=used_ids, max_photos=1,
+        need_seconds=PHOTO_SECONDS, prefix="scene", log=log)
+    if photos:
+        return photos[0]
+    log(f"  сцена «{scene['text'][:45]}…» — материалов во всех источниках не нашлось")
     return None
 
 
 def fetch_clips(queries, tag_words, need_seconds, dest_dir, aspect="9:16",
                 max_clips=22, log=print):
-    """Качает клипы с Pixabay с проверкой тегов. Возвращает список путей."""
+    """Тематический пул: видео Pixabay, затем фото из остальных сервисов."""
     key = os.environ.get("PIXABAY_KEY")
-    if not key:
-        raise RuntimeError("Не задан PIXABAY_KEY")
     os.makedirs(dest_dir, exist_ok=True)
     tag_words = [w.lower() for w in tag_words]
     want_portrait = aspect == "9:16"
     seen_ids = set()
     picked = []
-
-    for q in queries:
+    if not key:
+        log("Pixabay Video пропущен: нет PIXABAY_KEY; использую дополнительные источники")
+    for q in queries if key else []:
         try:
             hits = _pixabay_search(q, key)
         except Exception as e:
@@ -286,7 +572,14 @@ def fetch_clips(queries, tag_words, need_seconds, dest_dir, aspect="9:16",
             paths.append(dest)
             total += dur
             log(f"  клип {vid}: {dur:.0f}с ({tags})")
-    log(f"Материалы: {len(paths)} клипов, ~{total:.0f}с (нужно {need_seconds:.0f}с)")
+    if total < need_seconds and len(paths) < max_clips:
+        photos, photo_seconds = _fetch_photos(
+            queries, tag_words, dest_dir, aspect, used_ids=seen_ids,
+            max_photos=max_clips - len(paths), need_seconds=need_seconds - total,
+            prefix="clip", log=log)
+        paths += photos
+        total += photo_seconds
+    log(f"Материалы: {len(paths)} фрагментов, ~{total:.0f}с (нужно {need_seconds:.0f}с)")
     if not paths:
-        raise RuntimeError("Не удалось скачать ни одного клипа")
+        raise RuntimeError("Не удалось скачать подходящие материалы ни из одного источника")
     return paths

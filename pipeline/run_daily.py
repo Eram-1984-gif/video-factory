@@ -156,8 +156,9 @@ def _topic_pool(ch, topic, need, mats_dir, aspect, log, visual=None):
             log(f"Строгий подбор не дал клипов: {e}")
             mats = []
     elif ch.get("strict_topic_visuals"):
-        raise RuntimeError("Не удалось определить обязательные теги главного объекта темы")
-    if len(mats) < 4 and ch.get("strict_topic_visuals"):
+        log("Главный объект не определён; продолжаю с посценовыми запросами, "
+            "категорией и дополнительными источниками")
+    if len(mats) < 4 and ch.get("strict_topic_visuals") and must:
         log(f"Клипов строго по теме мало ({len(mats)}); посторонние объекты не используются")
         return mats
     if len(mats) < 4:
@@ -193,16 +194,19 @@ def make_video(ch, topic, kind, work_dir):
     mats_dir = os.path.join(work_dir, f"mats_{kind}")
     out = os.path.join(work_dir, f"final_{kind}.mp4")
 
-    # Для каждого канала главный объект темы обязателен в каждой сцене:
-    # общий запрос сцены не должен подменять его посторонним футажем.
+    # Если главный объект определён, он обязателен в каждой сцене. Если Gemini
+    # не ответил, продолжаем по посценовым тегам и всем доступным источникам.
     visual = None
     if ch.get("strict_topic_visuals"):
         visual = gemini.make_visual_queries(topic["subject"], log=log)
         if not visual[0] or not visual[1]:
-            raise RuntimeError("Не удалось зафиксировать главный объект для подбора видео")
-        # Первый тег — конкретный главный объект. Не используем общие
-        # альтернативы вроде animal как самостоятельный пропуск для клипа.
-        visual = (visual[0], visual[1][:1])
+            log("Главный объект не зафиксирован; генерация продолжается "
+                "по тегам сцен и через запасные сервисы")
+            visual = ([], [])
+        else:
+            # Первый тег — конкретный главный объект. Не используем общие
+            # альтернативы вроде animal как самостоятельный пропуск для клипа.
+            visual = (visual[0], visual[1][:1])
 
     # Проход 1: посценово — Gemini режет текст на сцены, каждой свой запрос
     scene_plan = gemini.make_scene_plan(script, audio_dur, log=log)
@@ -210,7 +214,7 @@ def make_video(ch, topic, kind, work_dir):
         used_ids = set()
         scene_clips = [stock_fetch.fetch_scene_clip(
             sc, mats_dir, used_ids, aspect=aspect, log=log,
-            required_tags=visual[1] if visual else None)
+            required_tags=visual[1] if visual and visual[1] else None)
             for sc in scene_plan]
         got = sum(1 for c in scene_clips if c)
         log(f"Посценово: {got}/{len(scene_plan)} сцен с клипами")
@@ -357,6 +361,15 @@ def run(channel, dry=False, test=False, no_long=False, force=False):
 
     def publish_version(path, version_meta, kind):
         """YouTube и остальные площадки изолированы друг от друга."""
+        version_meta = dict(version_meta)
+        credits_path = os.path.join(work_dir, f"mats_{kind}", "visual_credits.txt")
+        if os.path.exists(credits_path):
+            with open(credits_path, encoding="utf-8") as f:
+                credits = f.read().strip()
+            if credits:
+                version_meta["description"] = (
+                    version_meta.get("description", "")
+                    + "\n\nИсточники визуальных материалов:\n" + credits[:3000])
         video_id = None
         try:
             video_id = youtube.upload(
