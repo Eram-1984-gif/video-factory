@@ -38,7 +38,8 @@ class TtsFallbackTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "voice.srt")
             tts._write_approximate_srt("Раз два три четыре пять шесть семь", path, 3.5)
-            content = open(path, encoding="utf-8").read()
+            with open(path, encoding="utf-8") as handle:
+                content = handle.read()
         self.assertIn("00:00:00,000 -->", content)
         self.assertIn("00:00:03,500", content)
         self.assertIn("Раз два три четыре пять шесть", content)
