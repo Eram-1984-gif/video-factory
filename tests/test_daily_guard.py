@@ -39,6 +39,19 @@ class DailyReleaseMarkerTests(unittest.TestCase):
         self.assertEqual(payload["topic_id"], "space-003")
         self.assertEqual(payload["urls"]["long"], "https://youtu.be/b")
 
+    def test_partial_marker_names_failed_platform_without_opening_repeat(self):
+        with patch.object(gh_release, "upload_text_asset") as upload:
+            gh_release.mark_daily_success(
+                "funny", "20261227", "fun-019", {},
+                platforms={"rutube_shorts": "r1"},
+                errors={"youtube_shorts": "invalid_grant"}, log=lambda _msg: None)
+        text, name = upload.call_args.args[:2]
+        payload = json.loads(text)
+        self.assertEqual(name, "20261227_funny_success.json")
+        self.assertEqual(payload["status"], "partial")
+        self.assertEqual(payload["platforms"]["rutube_shorts"], "r1")
+        self.assertEqual(payload["errors"]["youtube_shorts"], "invalid_grant")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -61,16 +61,20 @@ def upload_text_asset(text, asset_name, log=print):
     log(f"Архив GitHub: сохранён маркер {asset_name}")
 
 
-def mark_daily_success(channel, day, topic_id, urls, log=print):
-    """Фиксирует завершённую публикацию. Вызывать только после успеха."""
-    payload = json.dumps({
+def mark_daily_success(channel, day, topic_id, urls, platforms=None, errors=None, log=print):
+    """Фиксирует обработанный выпуск и фактический результат каждой площадки."""
+    failures = errors or {}
+    payload = {
         "channel": channel,
         "day": day,
         "topic_id": topic_id,
         "urls": urls,
-        "status": "success",
-    }, ensure_ascii=False, indent=2)
-    upload_text_asset(payload, f"{day}_{channel}_success.json", log=log)
+        "platforms": platforms or {},
+        "errors": failures,
+        "status": "partial" if failures else "success",
+    }
+    upload_text_asset(json.dumps(payload, ensure_ascii=False, indent=2),
+                      f"{day}_{channel}_success.json", log=log)
 
 
 def upload_asset(mp4_path, asset_name, log=print):
