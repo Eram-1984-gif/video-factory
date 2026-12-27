@@ -62,6 +62,7 @@ CHANNELS = {
         "scout": False,
         "vk_group": None,
         "rutube": True,
+        "strict_topic_visuals": True,
         "script_style": (
             "Ты — сценарист познавательного канала. Пиши увлекательно, "
             "факты точные, подача — как захватывающая история."),
@@ -101,6 +102,7 @@ CHANNELS = {
         "scout": True,
         "vk_group": None,
         "rutube": True,
+        "strict_topic_visuals": True,
         "script_style": (
             "Ты — сценарист кино-канала. Пиши динамично и живо. "
             "Первая фраза — сильный крючок, интрига с первых секунд. "
@@ -140,7 +142,7 @@ def log(msg):
 
 def _topic_pool(ch, topic, need, mats_dir, aspect, log, visual=None):
     """Тематический пул клипов для добора сцен и запасного монтажа.
-    В strict-режиме запрещено добирать других животных из общей категории."""
+    В strict-режиме запрещено добирать посторонние объекты из общей категории."""
     mats = []
     if visual is None:
         visual = gemini.make_visual_queries(topic["subject"], log=log)
@@ -156,7 +158,7 @@ def _topic_pool(ch, topic, need, mats_dir, aspect, log, visual=None):
     elif ch.get("strict_topic_visuals"):
         raise RuntimeError("Не удалось определить обязательные теги главного объекта темы")
     if len(mats) < 4 and ch.get("strict_topic_visuals"):
-        log(f"Клипов строго по теме мало ({len(mats)}); другие животные не используются")
+        log(f"Клипов строго по теме мало ({len(mats)}); посторонние объекты не используются")
         return mats
     if len(mats) < 4:
         terms = ch["terms"].get(topic["category"], "")
@@ -191,8 +193,8 @@ def make_video(ch, topic, kind, work_dir):
     mats_dir = os.path.join(work_dir, f"mats_{kind}")
     out = os.path.join(work_dir, f"final_{kind}.mp4")
 
-    # Для животных главный объект темы обязателен в каждой сцене: выдра
-    # не должна заменяться кошкой только потому, что запрос сцены общий.
+    # Для каждого канала главный объект темы обязателен в каждой сцене:
+    # общий запрос сцены не должен подменять его посторонним футажем.
     visual = None
     if ch.get("strict_topic_visuals"):
         visual = gemini.make_visual_queries(topic["subject"], log=log)
