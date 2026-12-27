@@ -282,9 +282,18 @@ def run(channel, dry=False, test=False, no_long=False, force=False):
     data = json.load(open(ch["topics"], encoding="utf-8"))
 
     yt = None
-    if ch["scout"] and not dry and not test:
-        yt = youtube.get_service(ch["token_env"])
-        data = trend_scout.reorder_topics(data, yt, log=log)
+    if not dry and not test:
+        # Проверяем refresh token ДО сценария, TTS и рендера. Иначе Facts может
+        # потратить 15 минут на готовый ролик и лишь потом упасть с invalid_grant.
+        try:
+            yt = youtube.get_service(ch["token_env"])
+        except Exception as e:
+            raise RuntimeError(
+                f"YouTube-доступ {ch['token_env']} недействителен. Рендер не запускался. "
+                f"Перевыпустите токен и обновите одноимённый секрет: {e}") from e
+        log(f"YouTube: доступ {ch['token_env']} проверен до генерации")
+        if ch["scout"]:
+            data = trend_scout.reorder_topics(data, yt, log=log)
 
     topic = next((t for t in data["topics"] if not t.get("used")), None)
     if not topic:
