@@ -156,7 +156,8 @@
       "id": "space-008",
       "category": "space",
       "subject": "Солнце: 8 ошеломляющих фактов о нашей звезде",
-      "used": false
+      "used": true,
+      "used_at": "2026-12-28 22:31"
     },
     {
       "id": "space-009",
