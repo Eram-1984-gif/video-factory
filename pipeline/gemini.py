@@ -201,7 +201,7 @@ def make_metadata(subject, channel_name, style_desc, fallback):
         f"зритель, призыв подписаться на «{channel_name}»;\n"
         "3) hashtags — ровно 12 хештегов на русском и английском через пробел, "
         "первые 3 самые важные;\n"
-        "4) tags — 10 поисковых тегов списка.\n"
+        "4) tags — 10 поисковых тегов списком.\n"
         "Ответь строго JSON без markdown: "
         '{"title":..., "description":..., "hashtags":..., "tags":[...]}')
     try:
