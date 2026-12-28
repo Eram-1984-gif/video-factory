@@ -171,13 +171,40 @@ def clip_duration(path):
 def _pixabay_search(query, key, per_page=50):
     url = (f"https://pixabay.com/api/videos/?key={key}"
            f"&q={urllib.parse.quote(query)}&per_page={per_page}"
-           f"&safesearch=true")
+           f"&safesearch=true&video_type=film")
     return _get_json(url).get("hits", [])
 
 
+def _normalise_tags(value):
+    return re.sub(r"\s+", " ", re.sub(r"[-_/]+", " ", (value or "").lower())).strip()
+
+
 def _has_any_tag(tags, words):
-    return any(re.search(r"\b" + re.escape(w.lower()) + r"\b", tags)
+    tags = _normalise_tags(tags)
+    return any(re.search(r"\b" + re.escape(_normalise_tags(w)) + r"\b", tags)
                for w in words or [])
+
+
+# Общие слова могут объединять разные виды. Таблица расширяется новыми
+# подтверждёнными парами, а проверка одинаково работает для видео и фото.
+_SUBJECT_TAG_CONFLICTS = {
+    "panda": (r"\bred\s+pandas?\b", r"\blesser\s+pandas?\b", r"\bailurus\b"),
+    "giant panda": (r"\bred\s+pandas?\b", r"\blesser\s+pandas?\b", r"\bailurus\b"),
+}
+
+
+def _has_required_subject(tags, required_tags):
+    """Совпадение общего тега не должно маскировать конфликтующий вид."""
+    normalised = _normalise_tags(tags)
+    if not _has_any_tag(normalised, required_tags):
+        return False
+    for required in required_tags or []:
+        key = _normalise_tags(required)
+        if key in _SUBJECT_TAG_CONFLICTS and _has_any_tag(normalised, [key]):
+            if any(re.search(pattern, normalised)
+                   for pattern in _SUBJECT_TAG_CONFLICTS[key]):
+                return False
+    return True
 
 
 def _candidates(hits, tag_words, want_portrait, seen_ids, required_tags=None):
@@ -192,7 +219,7 @@ def _candidates(hits, tag_words, want_portrait, seen_ids, required_tags=None):
         tags = (hit.get("tags") or "").lower()
         if tag_words and not _has_any_tag(tags, tag_words):
             continue
-        if required_tags and not _has_any_tag(tags, required_tags):
+        if required_tags and not _has_required_subject(tags, required_tags):
             continue
         dur = hit.get("duration", 0)
         if not isinstance(dur, (int, float)) or dur < 3:
@@ -388,7 +415,7 @@ def _photo_candidates(hits, tag_words, want_portrait, seen_ids, required_tags=No
         tags = (hit.get("tags") or "").lower()
         if tag_words and not _has_any_tag(tags, tag_words):
             continue
-        if required_tags and not _has_any_tag(tags, required_tags):
+        if required_tags and not _has_required_subject(tags, required_tags):
             continue
         w, h = hit.get("width") or 0, hit.get("height") or 0
         if w and h and min(w, h) < 500:

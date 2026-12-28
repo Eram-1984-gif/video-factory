@@ -108,6 +108,28 @@ class VisualSubjectGuardTests(unittest.TestCase):
             hits, ["paws"], True, set(), required_tags=["otter"])
         self.assertEqual([h["id"] for h in candidates], ["test_2"])
 
+    def test_panda_requirement_rejects_red_panda_video_despite_shared_tag(self):
+        for required in (["panda"], ["giant panda"]):
+            with self.subTest(required=required):
+                hits = [_hit(1, "red-panda, panda, animal, wilderness"),
+                        _hit(2, "giant panda, panda, bear, animal")]
+                candidates = stock_fetch._candidates(
+                    hits, ["animal"], True, set(), required_tags=required)
+                self.assertEqual([item[4] for item in candidates], [2])
+
+    def test_panda_requirement_rejects_red_panda_photo_despite_shared_tag(self):
+        for required in (["panda"], ["giant panda"]):
+            with self.subTest(required=required):
+                hits = [stock_fetch._photo(
+                            "pixabay", 8372704, "https://img.test/red.jpg", 720, 1280,
+                            "red panda, panda, animal, wilderness", "red panda"),
+                        stock_fetch._photo(
+                            "pixabay", 2, "https://img.test/giant.jpg", 720, 1280,
+                            "giant panda, panda, bear, animal", "giant panda")]
+                candidates = stock_fetch._photo_candidates(
+                    hits, ["animal"], True, set(), required_tags=required)
+                self.assertEqual([h["id"] for h in candidates], ["pixabay_2"])
+
     def test_photo_provider_chain_continues_after_service_failure(self):
         def broken(*_args, **_kwargs):
             raise RuntimeError("HTTP 429")
