@@ -149,7 +149,8 @@
       "id": "space-007",
       "category": "space",
       "subject": "Как устроена МКС: 7 фактов о жизни на орбите",
-      "used": false
+      "used": true,
+      "used_at": "2026-12-28 12:28"
     },
     {
       "id": "space-008",
