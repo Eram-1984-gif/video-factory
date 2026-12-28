@@ -204,11 +204,12 @@ def make_video(ch, topic, kind, work_dir):
                 "по тегам сцен и через запасные сервисы")
             visual = ([], [])
         else:
-            # Первый тег — конкретный главный объект. Не используем общие
-            # альтернативы вроде animal как самостоятельный пропуск для клипа.
-            visual = (visual[0], visual[1][:1])
+            # Первый тег — конкретный главный объект. Общие movie/space/animal
+            # не дают права подставлять произвольный кадр в каждую сцену.
+            visual = (visual[0], stock_fetch.specific_subject_tags(visual[1][:1]))
 
-    # Проход 1: посценово — Gemini режет текст на сцены, каждой свой запрос
+    # Проход по сценам: отсутствующий кадр становится текстовой карточкой,
+    # а не повтором другой сцены или случайным общим стоком.
     scene_plan = gemini.make_scene_plan(script, audio_dur, log=log)
     if scene_plan:
         used_ids = set()
@@ -216,36 +217,25 @@ def make_video(ch, topic, kind, work_dir):
             sc, mats_dir, used_ids, aspect=aspect, log=log,
             required_tags=visual[1] if visual and visual[1] else None)
             for sc in scene_plan]
-        got = sum(1 for c in scene_clips if c)
-        log(f"Посценово: {got}/{len(scene_plan)} сцен с клипами")
-        # Добор пустых сцен из тематического пула
-        if got and got < len(scene_plan):
-            try:
-                pool = _topic_pool(ch, topic, need, mats_dir, aspect, log, visual=visual)
-                pool = [p for p in pool
-                        if os.path.basename(p) not in
-                        {os.path.basename(c) for c in scene_clips if c}]
-                it = iter(pool)
-                scene_clips = [c if c else next(it, None)
-                               for c in scene_clips]
-                got = sum(1 for c in scene_clips if c)
-            except Exception as e:
-                log(f"Добор сцен не удался: {e}")
-        if got >= 3:
-            plans = [([c], sc["duration"])
-                     for c, sc in zip(scene_clips, scene_plan) if c]
-            render.render_scenes(plans, audio, srt, out, aspect=aspect,
-                                 audio_duration=audio_dur, log=log)
-            return out
-        log("Посценовых клипов мало — ухожу на общий подбор")
+        real = sum(1 for c in scene_clips if c)
+        for i, (clip, sc) in enumerate(zip(scene_clips, scene_plan)):
+            if not clip:
+                scene_clips[i] = stock_fetch.make_scene_card(
+                    sc, mats_dir, aspect=aspect, index=i)
+        log(f"Посценово: {real}/{len(scene_plan)} совпадений, "
+            f"текстовых карточек: {len(scene_plan) - real}")
+        plans = [([c], sc["duration"])
+                 for c, sc in zip(scene_clips, scene_plan)]
+        render.render_scenes(plans, audio, srt, out, aspect=aspect,
+                             audio_duration=audio_dur, log=log)
+        return out
 
-    # Проход 2 (запасной): общий подбор по теме + категории
-    mats = _topic_pool(ch, topic, need, mats_dir, aspect, log, visual=visual)
-    if not mats:
-        raise RuntimeError("Не удалось скачать ни одного клипа")
-    log(f"Итого клипов для монтажа: {len(mats)}")
-    render.render(mats, audio, srt, out, aspect=aspect,
-                  audio_duration=audio_dur, log=log)
+    # Даже сбой планировщика сцен не разрешает случайный визуал.
+    log("План сцен недоступен — использую безопасную текстовую карточку темы")
+    card = stock_fetch.make_scene_card(
+        {"text": topic["subject"]}, mats_dir, aspect=aspect, index=0)
+    render.render_scenes([([card], audio_dur)], audio, srt, out, aspect=aspect,
+                         audio_duration=audio_dur, log=log)
     return out
 
 
