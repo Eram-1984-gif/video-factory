@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Сценарий и SEO-метаданные через Gemini REST API.
 Ключ из переменной окружения GEMINI_KEY."""
-import json, os, urllib.request
+import json, os, re, urllib.request
 
 MODEL = "gemini-flash-lite-latest"
 
@@ -30,7 +30,43 @@ def _call(prompt, json_mode=False, tries=3):
     raise RuntimeError(f"Gemini недоступен: {last}")
 
 
-def make_script(subject, style, kind="shorts"):
+def script_fact_issues(subject, script):
+    """Детерминированный барьер для подтверждённых ошибок и выдуманных сенсаций."""
+    text = str(script or "").lower()
+    topic = str(subject or "").lower()
+    issues = []
+    if "экзорцист" in text and re.search(
+            r"\b1940\b|девятнадцатом\s+сороковом", text):
+        issues.append("История, вдохновившая «Экзорциста», относится к 1949 году, не к 1940-му")
+    if "реальных событ" in topic:
+        sensational = (
+            r"расследован[а-яё]*\s+был[а-яё]*\s+засекреч",
+            r"документ[а-яё]*\s+.*не\s+подлеж[а-яё]*\s+огласк",
+            r"существ[а-яё]*\s+.*уч[её]н[а-яё]*\s+.*не\s+смог[а-яё]*\s+опозн",
+        )
+        if any(re.search(pattern, text) for pattern in sensational):
+            issues.append("Недокументированная сенсация о засекреченном расследовании или неопознанном существе подана как факт")
+    return issues
+
+
+def review_script(subject, script):
+    """Второй, смысловой контроль; не заменяет детерминированные правила."""
+    prompt = (
+        f"Тема: «{subject}».\nТекст озвучки:\n«{script}»\n"
+        "Проверь достоверность, а не стиль. Проверь имена, даты, числа, "
+        "последовательность событий и причинно-следственные связи. Отметь "
+        "выдуманные события, цитаты, исследования, секретные архивы и "
+        "паранормальные утверждения, поданные как доказанный факт. Спорные "
+        "свидетельства должны быть явно названы свидетельствами или легендой. "
+        "Не считай ошибкой очевидную метафору или безобидную шутку. "
+        "Ответь строго JSON без markdown: "
+        '{"issues": ["конкретная ошибка и точное исправление"]}. '
+        "Если подтверждённых проблем нет, верни пустой список.")
+    data = json.loads(_call(prompt, json_mode=True))
+    return [str(x).strip() for x in data.get("issues", []) if str(x).strip()]
+
+
+def make_script(subject, style, kind="shorts", log=print):
     """Текст озвучки. shorts ≈ 50-55 сек, long ≈ 2,5-3 мин."""
     if kind == "shorts":
         words, seconds, min_words = "110-120 слов", "50-55 секунд", 60
@@ -42,8 +78,12 @@ def make_script(subject, style, kind="shorts"):
         f"Напиши текст для диктора: {words} (хронометраж {seconds}).\n"
         "Правила: разговорный живой русский язык; сразу интрига в первом предложении; "
         "без приветствий и «в этом видео»; без markdown, цифр пиши словами где уместно; "
+        "не выдумывай факты, числа, цитаты, исследования, секретные архивы и события; "
+        "свидетельства очевидцев и легенды не выдавай за доказанные факты; "
+        "не обещай сенсационный финал, если для него нет достоверного материала; "
         "только чистый текст озвучки, без пояснений и заголовков.")
     best = ""
+    last_issues = []
     for _ in range(3):  # Gemini иногда отвечает парой слов — переспрашиваем
         text = _call(prompt).strip()
         for junk in ("```", "**", "##"):
@@ -51,10 +91,23 @@ def make_script(subject, style, kind="shorts"):
         text = text.strip()
         if len(text.split()) > len(best.split()):
             best = text
-        if len(text.split()) >= min_words:
+        if len(text.split()) < min_words:
+            continue
+        issues = script_fact_issues(subject, text)
+        if not issues:
+            try:
+                issues = review_script(subject, text)
+            except Exception as e:
+                issues = [f"Смысловая проверка недоступна: {e}"]
+        if not issues:
             return text
+        last_issues = issues
+        log("Сценарий отклонён проверкой фактов: " + "; ".join(issues))
+    if last_issues:
+        raise RuntimeError("Сценарий не прошёл проверку фактов: "
+                           + "; ".join(last_issues))
     if best:
-        return best
+        raise RuntimeError("Gemini не смог написать сценарий достаточной длины")
     raise RuntimeError("Gemini не смог написать сценарий")
 
 

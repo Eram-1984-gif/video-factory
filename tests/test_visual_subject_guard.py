@@ -2,7 +2,7 @@ import os
 import unittest
 from unittest.mock import Mock, patch
 
-from pipeline import run_daily, stock_fetch
+from pipeline import gemini, run_daily, stock_fetch
 
 
 CHANNEL_CASES = {
@@ -108,6 +108,28 @@ class VisualSubjectGuardTests(unittest.TestCase):
             hits, ["paws"], True, set(), required_tags=["otter"])
         self.assertEqual([h["id"] for h in candidates], ["test_2"])
 
+    def test_panda_requirement_rejects_red_panda_video_despite_shared_tag(self):
+        for required in (["panda"], ["giant panda"]):
+            with self.subTest(required=required):
+                hits = [_hit(1, "red-panda, panda, animal, wilderness"),
+                        _hit(2, "giant panda, panda, bear, animal")]
+                candidates = stock_fetch._candidates(
+                    hits, ["animal"], True, set(), required_tags=required)
+                self.assertEqual([item[4] for item in candidates], [2])
+
+    def test_panda_requirement_rejects_red_panda_photo_despite_shared_tag(self):
+        for required in (["panda"], ["giant panda"]):
+            with self.subTest(required=required):
+                hits = [stock_fetch._photo(
+                            "pixabay", 8372704, "https://img.test/red.jpg", 720, 1280,
+                            "red panda, panda, animal, wilderness", "red panda"),
+                        stock_fetch._photo(
+                            "pixabay", 2, "https://img.test/giant.jpg", 720, 1280,
+                            "giant panda, panda, bear, animal", "giant panda")]
+                candidates = stock_fetch._photo_candidates(
+                    hits, ["animal"], True, set(), required_tags=required)
+                self.assertEqual([h["id"] for h in candidates], ["pixabay_2"])
+
     def test_photo_provider_chain_continues_after_service_failure(self):
         def broken(*_args, **_kwargs):
             raise RuntimeError("HTTP 429")
@@ -143,6 +165,77 @@ class VisualSubjectGuardTests(unittest.TestCase):
                 ["otter"], ["otter"], 30, "/tmp/mats", log=lambda _msg: None)
         self.assertEqual(result, ["/tmp/photo.mp4"])
         self.assertEqual(photos.call_args.args[0], ["otter"])
+    def test_wow_signal_rejects_railway_and_accepts_radio_astronomy(self):
+        scene = {"text": "Радиотелескоп принял сигнал «Вау»",
+                 "queries": ["Wow signal", "Big Ear"], "must_tags": ["signal"]}
+        hits = [_hit(1, "railway signal, train, locomotive"),
+                _hit(2, "radio telescope, observatory, Big Ear"),
+                _hit(3, "traffic light, signal system")]
+        candidates = stock_fetch._candidates(
+            hits, scene["must_tags"], True, set(), scene=scene)
+        self.assertEqual([item[4] for item in candidates], [2])
+
+    def test_scene_requires_every_specific_tag_not_just_one(self):
+        scene = {"text": "Полиция вошла в дом Эда Гейна",
+                 "queries": ["Ed Gein police"], "must_tags": ["ed gein", "police"]}
+        hits = [_hit(1, "police, clown, toy"),
+                _hit(2, "ed gein, police, historical crime")]
+        candidates = stock_fetch._candidates(
+            hits, scene["must_tags"], True, set(), scene=scene)
+        self.assertEqual([item[4] for item in candidates], [2])
+
+    def test_ambiguous_movie_tag_does_not_authorise_computer_crash(self):
+        scene = {"text": "Голливудские сценаристы подглядывают в реальность",
+                 "queries": ["movie screenplay"], "must_tags": ["movie"]}
+        hits = [_hit(1, "movie, computer, system crash"),
+                _hit(2, "movie, cinema, camera")]
+        candidates = stock_fetch._candidates(
+            hits, scene["must_tags"], True, set(), scene=scene)
+        self.assertEqual(candidates, [])
+        self.assertEqual(stock_fetch.specific_subject_tags(
+            ["movie", "space", "animal", "giant panda"]), ["giant panda"])
+
+    def test_missing_scene_becomes_card_without_topic_pool_reuse(self):
+        scenes = [{"text": "Первая сцена", "queries": ["first"],
+                   "must_tags": ["first"], "duration": 5},
+                  {"text": "Вторая сцена", "queries": ["second"],
+                   "must_tags": ["second"], "duration": 5}]
+        with patch.object(run_daily.gemini, "make_script", return_value="текст"), \
+             patch.object(run_daily.tts, "synthesize"), \
+             patch.object(run_daily.stock_fetch, "clip_duration", return_value=10), \
+             patch.object(run_daily.gemini, "make_visual_queries", return_value=([], [])), \
+             patch.object(run_daily.gemini, "make_scene_plan", return_value=scenes), \
+             patch.object(run_daily.stock_fetch, "fetch_scene_clip",
+                          side_effect=["/tmp/first.mp4", None]), \
+             patch.object(run_daily.stock_fetch, "make_scene_card",
+                          return_value="/tmp/card.mp4") as card, \
+             patch.object(run_daily, "_topic_pool") as pool, \
+             patch.object(run_daily.render, "render_scenes") as render:
+            result = run_daily.make_video(
+                run_daily.CHANNELS["movies"], {"subject": "Тест"}, "shorts", "/tmp/work")
+        self.assertEqual(result, "/tmp/work/final_shorts.mp4")
+        card.assert_called_once()
+        pool.assert_not_called()
+        plans = render.call_args.args[0]
+        self.assertEqual(plans, [(["/tmp/first.mp4"], 5), (["/tmp/card.mp4"], 5)])
+
+    def test_confirmed_exorcist_year_and_invented_classified_story_are_blocked(self):
+        subject = "5 ужасов, основанных на реальных событиях"
+        wrong_year = "В основу Экзорциста легла история мальчика в 1940 году."
+        self.assertTrue(gemini.script_fact_issues(subject, wrong_year))
+        self.assertFalse(gemini.script_fact_issues(
+            subject, "В основу Экзорциста легла история мальчика в 1949 году."))
+        invented = ("Официальное расследование было засекречено спецслужбами США, "
+                    "а документы до сих пор не подлежат огласке.")
+        self.assertTrue(gemini.script_fact_issues(subject, invented))
+
+    def test_short_length_is_no_longer_returned_without_fact_review(self):
+        short = "Слишком короткий ответ"
+        with patch.object(gemini, "_call", return_value=short), \
+             patch.object(gemini, "review_script") as review:
+            with self.assertRaisesRegex(RuntimeError, "достаточной длины"):
+                gemini.make_script("Тема", "Стиль", log=lambda _msg: None)
+        review.assert_not_called()
 
 
 if __name__ == "__main__":

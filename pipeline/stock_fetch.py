@@ -4,7 +4,7 @@
 Сначала используются видео Pixabay. Если их нет или они не подходят, фотографии
 из нескольких источников превращаются в короткие MP4-фрагменты. Сбой одного
 сервиса не останавливает поиск в остальных."""
-import html, json, os, re, shutil, subprocess, time, urllib.parse, urllib.request
+import html, json, os, re, shutil, subprocess, textwrap, time, urllib.parse, urllib.request
 
 UA = {"User-Agent": "VideoFactory/1.0 (https://github.com/Eram-1984-gif/video-factory)"}
 MIN_BRIGHTNESS = 45  # средняя яркость кадра 0-255; ниже — почти чёрное видео
@@ -171,16 +171,99 @@ def clip_duration(path):
 def _pixabay_search(query, key, per_page=50):
     url = (f"https://pixabay.com/api/videos/?key={key}"
            f"&q={urllib.parse.quote(query)}&per_page={per_page}"
-           f"&safesearch=true")
+           f"&safesearch=true&video_type=film")
     return _get_json(url).get("hits", [])
 
 
+def _normalise_tags(value):
+    return re.sub(r"\s+", " ", re.sub(r"[-_/]+", " ", (value or "").lower())).strip()
+
+
 def _has_any_tag(tags, words):
-    return any(re.search(r"\b" + re.escape(w.lower()) + r"\b", tags)
+    tags = _normalise_tags(tags)
+    return any(re.search(r"\b" + re.escape(_normalise_tags(w)) + r"\b", tags)
                for w in words or [])
 
 
-def _candidates(hits, tag_words, want_portrait, seen_ids, required_tags=None):
+_AMBIGUOUS_SCENE_TAGS = {
+    "animal", "animals", "nature", "signal", "system", "space", "scene",
+    "photo", "image", "picture", "history", "mystery", "incident", "event",
+    "movie", "film", "cinema", "horror", "dark", "night", "science",
+    "historical", "vintage", "people", "man", "woman", "city", "water",
+}
+
+_VISUAL_DISAMBIGUATION = (
+    {
+        "trigger": ("wow", "signal"),
+        "accept": (
+            "wow", "big ear", "jerry ehman", "ehman", "radio telescope",
+            "radio astronomy", "observatory", "computer printout", "6equj5",
+            "hydrogen line", "1420 mhz", "seti",
+        ),
+        "reject": (
+            "railway", "railroad", "train", "locomotive", "traffic light",
+            "signal system", "audio", "wow flutter", "sound mixer", "concert",
+        ),
+    },
+)
+
+
+def _visual_word_hit(haystack, word):
+    word = _normalise_tags(word)
+    prefix = word[:8] if len(word) > 8 else word
+    return bool(prefix and re.search(r"\b" + re.escape(prefix), haystack))
+
+
+def _scene_matches(tags, scene):
+    """Теги должны подтверждать именно сцену; общего слова недостаточно."""
+    tags = _normalise_tags(tags)
+    source = _normalise_tags(" ".join(
+        [str(scene.get("text") or "")] + list(scene.get("queries") or [])))
+    for rule in _VISUAL_DISAMBIGUATION:
+        if all(_visual_word_hit(source, word) for word in rule["trigger"]):
+            if any(_normalise_tags(term) in tags for term in rule["reject"]):
+                return False
+            return any(_normalise_tags(term) in tags for term in rule["accept"])
+    required = []
+    for word in scene.get("must_tags") or []:
+        word = _normalise_tags(word)
+        if len(word) >= 3 and word not in _AMBIGUOUS_SCENE_TAGS:
+            required.append(word)
+    if not required:
+        return False
+    return all(_has_any_tag(tags, [word]) for word in required)
+
+
+def specific_subject_tags(words):
+    """Глобальный фильтр объекта не должен опираться на movie/space/animal."""
+    return [_normalise_tags(w) for w in words or []
+            if len(_normalise_tags(w)) >= 3
+            and _normalise_tags(w) not in _AMBIGUOUS_SCENE_TAGS]
+
+
+# Общие слова могут объединять разные виды. Таблица расширяется новыми
+# подтверждёнными парами, а проверка одинаково работает для видео и фото.
+_SUBJECT_TAG_CONFLICTS = {
+    "panda": (r"\bred\s+pandas?\b", r"\blesser\s+pandas?\b", r"\bailurus\b"),
+    "giant panda": (r"\bred\s+pandas?\b", r"\blesser\s+pandas?\b", r"\bailurus\b"),
+}
+
+
+def _has_required_subject(tags, required_tags):
+    """Совпадение общего тега не должно маскировать конфликтующий вид."""
+    normalised = _normalise_tags(tags)
+    if not _has_any_tag(normalised, required_tags):
+        return False
+    for required in required_tags or []:
+        key = _normalise_tags(required)
+        if key in _SUBJECT_TAG_CONFLICTS and _has_any_tag(normalised, [key]):
+            if any(re.search(pattern, normalised)
+                   for pattern in _SUBJECT_TAG_CONFLICTS[key]):
+                return False
+    return True
+
+
+def _candidates(hits, tag_words, want_portrait, seen_ids, required_tags=None, scene=None):
     """Отфильтрованные кандидаты Pixabay Video.
     tag_words проверяют содержимое сцены, required_tags — главный объект темы."""
     out = []
@@ -190,9 +273,12 @@ def _candidates(hits, tag_words, want_portrait, seen_ids, required_tags=None):
             continue
         seen_ids.add(vid)
         tags = (hit.get("tags") or "").lower()
-        if tag_words and not _has_any_tag(tags, tag_words):
+        if scene is not None:
+            if not _scene_matches(tags, scene):
+                continue
+        elif tag_words and not _has_any_tag(tags, tag_words):
             continue
-        if required_tags and not _has_any_tag(tags, required_tags):
+        if required_tags and not _has_required_subject(tags, required_tags):
             continue
         dur = hit.get("duration", 0)
         if not isinstance(dur, (int, float)) or dur < 3:
@@ -378,7 +464,7 @@ def _photo_sources():
     return sources
 
 
-def _photo_candidates(hits, tag_words, want_portrait, seen_ids, required_tags=None):
+def _photo_candidates(hits, tag_words, want_portrait, seen_ids, required_tags=None, scene=None):
     out = []
     for hit in hits:
         pid = hit.get("id")
@@ -386,9 +472,12 @@ def _photo_candidates(hits, tag_words, want_portrait, seen_ids, required_tags=No
             continue
         seen_ids.add(pid)
         tags = (hit.get("tags") or "").lower()
-        if tag_words and not _has_any_tag(tags, tag_words):
+        if scene is not None:
+            if not _scene_matches(tags, scene):
+                continue
+        elif tag_words and not _has_any_tag(tags, tag_words):
             continue
-        if required_tags and not _has_any_tag(tags, required_tags):
+        if required_tags and not _has_required_subject(tags, required_tags):
             continue
         w, h = hit.get("width") or 0, hit.get("height") or 0
         if w and h and min(w, h) < 500:
@@ -459,7 +548,7 @@ def _photo_to_clip(hit, dest_dir, aspect, prefix="scene"):
 
 def _fetch_photos(queries, tag_words, dest_dir, aspect="9:16", required_tags=None,
                   used_ids=None, max_photos=1, need_seconds=PHOTO_SECONDS,
-                  prefix="scene", log=print):
+                  prefix="scene", log=print, scene=None):
     """Перебирает сервисы и скачивает подходящие фото. Возвращает (пути, секунды)."""
     os.makedirs(dest_dir, exist_ok=True)
     want_portrait = aspect == "9:16"
@@ -475,7 +564,7 @@ def _fetch_photos(queries, tag_words, dest_dir, aspect="9:16", required_tags=Non
                 log(f"  {provider}: поиск '{q}' не удался: {e}")
                 continue
             candidates += _photo_candidates(hits, tag_words, want_portrait, seen,
-                                            required_tags=required_tags)
+                                            required_tags=required_tags, scene=scene)
         candidates.sort(key=lambda x: (x["_score"], x.get("height") or 0), reverse=True)
         for hit in candidates[:max(6, max_photos * 2)]:
             if hit["id"] in used_ids:
@@ -490,6 +579,42 @@ def _fetch_photos(queries, tag_words, dest_dir, aspect="9:16", required_tags=Non
             if len(paths) >= max_photos or total >= need_seconds:
                 return paths, total
     return paths, total
+
+
+def make_scene_card(scene, dest_dir, aspect="9:16", index=0):
+    """Безопасный фон: текст этой сцены вместо чужого стокового кадра."""
+    os.makedirs(dest_dir, exist_ok=True)
+    ffmpeg, _ = _bins()
+    w, h = (720, 1280) if aspect == "9:16" else (1280, 720)
+    stem = f"card_{index:02d}"
+    dest = os.path.join(dest_dir, stem + ".mp4")
+    srt_name = stem + ".srt"
+    srt_path = os.path.join(dest_dir, srt_name)
+    text = str(scene.get("text") or "Тема видео").strip()
+    width = 28 if aspect == "9:16" else 58
+    wrapped = "\n".join(textwrap.wrap(text, width=width)[:9])
+    with open(srt_path, "w", encoding="utf-8") as f:
+        f.write(f"1\n00:00:00,000 --> 00:00:{int(PHOTO_SECONDS):02d},000\n{wrapped}\n")
+    font_size = 30 if aspect == "9:16" else 24
+    style = (f"FontName=Arial,FontSize={font_size},PrimaryColour=&HFFFFFF,"
+             "OutlineColour=&H90000000,BorderStyle=1,Outline=1,Shadow=0,"
+             "Alignment=5,MarginV=80,WrapStyle=0")
+    cmd = [ffmpeg, "-y", "-v", "error", "-f", "lavfi", "-i",
+           f"color=c=0x18202c:s={w}x{h}:d={PHOTO_SECONDS}",
+           "-vf", f"subtitles='{srt_name}':force_style='{style}'",
+           "-t", f"{PHOTO_SECONDS:.2f}", "-an", "-c:v", "libx264",
+           "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p", dest]
+    try:
+        result = subprocess.run(cmd, cwd=dest_dir, capture_output=True, text=True,
+                                encoding="utf-8", errors="replace", timeout=180)
+        if (result.returncode == 0 and os.path.exists(dest)
+                and os.path.getsize(dest) > 5000):
+            return dest
+        raise RuntimeError("Не удалось создать текстовую карточку: "
+                           + (result.stderr or "ffmpeg завершился без файла")[-500:])
+    finally:
+        if os.path.exists(srt_path):
+            os.remove(srt_path)
 
 
 def fetch_scene_clip(scene, dest_dir, used_ids=None, aspect="9:16", log=print,
@@ -510,7 +635,8 @@ def fetch_scene_clip(scene, dest_dir, used_ids=None, aspect="9:16", log=print,
             log(f"  сцена: поиск '{q}' не удался: {e}")
             continue
         cands += _candidates(hits, scene.get("must_tags", []),
-                             want_portrait, seen, required_tags=required_tags)
+                             want_portrait, seen, required_tags=required_tags,
+                             scene=scene)
     cands.sort(key=lambda x: (x[0], x[1]), reverse=True)
     if used_ids is None:
         used_ids = set()
@@ -531,7 +657,7 @@ def fetch_scene_clip(scene, dest_dir, used_ids=None, aspect="9:16", log=print,
     photos, _ = _fetch_photos(
         scene.get("queries", []), scene.get("must_tags", []), dest_dir, aspect,
         required_tags=required_tags, used_ids=used_ids, max_photos=1,
-        need_seconds=PHOTO_SECONDS, prefix="scene", log=log)
+        need_seconds=PHOTO_SECONDS, prefix="scene", log=log, scene=scene)
     if photos:
         return photos[0]
     log(f"  сцена «{scene['text'][:45]}…» — материалов во всех источниках не нашлось")
