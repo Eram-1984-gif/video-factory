@@ -34,9 +34,9 @@ def _assemble(segs, clips, audio_path, srt_path, out_path, aspect, total, log):
     parts.append(f"{concat_in}concat=n={len(segs)}:v=1:a=0[cv]")
     srt_abs = os.path.join(out_dir, srt_name)
     if os.path.exists(srt_abs) and os.path.getsize(srt_abs) > 10:
-        style = ("FontName=Arial,FontSize=14,PrimaryColour=&HFFFFFF,"
-                 "OutlineColour=&H90000000,BorderStyle=1,Outline=2,Shadow=0,"
-                 "Alignment=2,MarginV=" + ("220" if aspect == "9:16" else "90"))
+        style = ("FontName=Arial,FontSize=7,PrimaryColour=&HFFFFFF,"
+                 "OutlineColour=&H90000000,BorderStyle=1,Outline=1,Shadow=0,"
+                 "Alignment=2,MarginV=" + ("35" if aspect == "9:16" else "18"))
         parts.append(f"[cv]subtitles='{srt_name}':force_style='{style}'[vout]")
     else:
         log("Субтитры пустые — собираем без них")
