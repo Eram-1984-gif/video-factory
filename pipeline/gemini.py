@@ -197,7 +197,7 @@ def make_visual_queries(subject, log=print):
         '{"queries": ["octopus", "octopus underwater", "octopus tentacles"], '
         '"must_tags": ["octopus"]}\n'
         "Пример для темы про кошек: "
-        '{"queries": ["cat", "funny cat", "kitten playing", '
+        '{"queries": ["cat", "funny cat", "kitten playing"], '
         '"must_tags": ["cat", "kitten"]}')
     try:
         data = json.loads(_call(prompt, json_mode=True))
