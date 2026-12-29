@@ -42,6 +42,45 @@ class FactReviewRecoveryTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "некорректный JSON"):
                 gemini.review_script("Тема", "Текст")
 
+    def test_structured_issue_contains_quote_problem_and_exact_fix(self):
+        script = "События, вдохновившие фильм, произошли в 1940 году."
+        payload = ('{"issues": [{"quote": "в 1940 году", '
+                   '"problem": "Указан неверный год", '
+                   '"fix": "в 1949 году"}], "notes": []}')
+        with patch.object(gemini, "_call", return_value=payload):
+            issues = gemini.review_script("Тема", script)
+        self.assertEqual(len(issues), 1)
+        self.assertIn("Указан неверный год", issues[0])
+        self.assertIn("в 1940 году", issues[0])
+        self.assertIn("в 1949 году", issues[0])
+
+    def test_review_retries_issue_with_quote_absent_from_script(self):
+        bad = ('{"issues": [{"quote": "фраза, которой нет в сценарии", '
+               '"problem": "Ошибка", "fix": "Замена"}]}')
+        with patch.object(
+                gemini, "_call", side_effect=[bad, '{"issues": []}']) as call:
+            self.assertEqual(gemini.review_script("Тема", "Настоящий текст"), [])
+        self.assertEqual(call.call_count, 2)
+
+    def test_optional_notes_do_not_block_correct_script(self):
+        payload = ('{"issues": [], "notes": '
+                   '["Верную фразу можно дополнить контекстом"]}')
+        with patch.object(gemini, "_call", return_value=payload) as call:
+            self.assertEqual(gemini.review_script("Тема", "Верный текст"), [])
+        prompt = call.call_args.args[0]
+        self.assertIn("Не блокируй за отсутствие дополнительного контекста", prompt)
+        self.assertIn("notes", prompt)
+
+    def test_writer_omits_doubtful_stories_instead_of_repeating_them(self):
+        script = "Полный вариант сценария. " * 65
+        with patch.object(
+                gemini, "_call", side_effect=[script, '{"issues": []}']) as call:
+            result = gemini.make_script("Тема", "Стиль", log=lambda _msg: None)
+        self.assertEqual(result, script.strip())
+        prompt = call.call_args_list[0].args[0]
+        self.assertIn("совсем не включай его", prompt)
+        self.assertIn("декорации и города съёмок", prompt)
+
 
 if __name__ == "__main__":
     unittest.main()
