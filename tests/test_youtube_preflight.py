@@ -13,8 +13,11 @@ class YouTubePreflightTests(unittest.TestCase):
 
     def test_invalid_token_does_not_block_render_and_other_platforms(self):
         with patch.object(run_daily.gh_release, "daily_success_exists", return_value=False), \
+             patch.object(run_daily.gh_release, "daily_pending_exists", return_value=False), \
+             patch.object(run_daily.gh_release, "mark_daily_pending") as pending_marker, \
+             patch.object(run_daily.gh_release, "clear_daily_pending") as clear_pending, \
              patch.object(run_daily.json, "load", return_value=self.data), \
-             patch.object(run_daily.json, "dump"), \
+             patch.object(run_daily, "write_json_atomic"), \
              patch.object(run_daily.os, "makedirs"), \
              patch("builtins.open", mock_open()), \
              patch.object(run_daily.youtube, "get_service",
@@ -33,6 +36,8 @@ class YouTubePreflightTests(unittest.TestCase):
         metadata.assert_called_once()
         make_video.assert_called_once()
         extra.assert_called_once()
+        pending_marker.assert_called_once_with("facts", unittest.mock.ANY, "space-006", log=unittest.mock.ANY)
+        clear_pending.assert_called_once_with("facts", unittest.mock.ANY, log=unittest.mock.ANY)
         self.assertEqual(marker.call_args.kwargs["platforms"]["rutube_shorts"], "r1")
         self.assertIn("invalid_grant", marker.call_args.kwargs["errors"]["youtube_shorts"])
         self.assertTrue(self.data["topics"][0]["used"])
