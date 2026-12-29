@@ -72,7 +72,7 @@ def make_script(subject, style, kind="shorts", log=print):
         words, seconds, min_words = "110-120 слов", "50-55 секунд", 60
     else:
         words, seconds, min_words = "250-280 слов", "около 3 минут", 180
-    prompt = (
+    base_prompt = (
         f"{style}\n"
         f"Тема видео: «{subject}».\n"
         f"Напиши текст для диктора: {words} (хронометраж {seconds}).\n"
@@ -84,24 +84,36 @@ def make_script(subject, style, kind="shorts", log=print):
         "только чистый текст озвучки, без пояснений и заголовков.")
     best = ""
     last_issues = []
-    for _ in range(3):  # Gemini иногда отвечает парой слов — переспрашиваем
+    correction = ""
+    for _ in range(3):  # Исправляем замечания, а не повторяем один и тот же запрос
+        prompt = base_prompt
+        if correction:
+            prompt += ("\nПредыдущая версия отклонена. Напиши текст заново, "
+                       "обязательно устрани замечания:\n" + correction)
         text = _call(prompt).strip()
         for junk in ("```", "**", "##"):
             text = text.replace(junk, "")
         text = text.strip()
-        if len(text.split()) > len(best.split()):
+        word_count = len(text.split())
+        if word_count > len(best.split()):
             best = text
-        if len(text.split()) < min_words:
+        if word_count < min_words:
+            correction = (f"Прошлый ответ содержал только {word_count} слов. "
+                          f"Нужен законченный текст: {words}, хронометраж {seconds}.")
+            log(f"Сценарий отклонён: только {word_count} слов, нужно {words}")
             continue
         issues = script_fact_issues(subject, text)
+        review_failed = False
         if not issues:
             try:
                 issues = review_script(subject, text)
             except Exception as e:
+                review_failed = True
                 issues = [f"Смысловая проверка недоступна: {e}"]
         if not issues:
             return text
         last_issues = issues
+        correction = "" if review_failed else "\n".join(f"- {x}" for x in issues)
         log("Сценарий отклонён проверкой фактов: " + "; ".join(issues))
     if last_issues:
         raise RuntimeError("Сценарий не прошёл проверку фактов: "
