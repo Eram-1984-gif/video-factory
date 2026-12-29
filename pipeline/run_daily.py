@@ -4,13 +4,32 @@
    python -m pipeline.run_daily facts          — Интересно Знать (Shorts + 16:9)
    флаги: --dry (тема), --test (рендер без загрузки и без отметки),
           --no-long (пропустить длинную версию), --force (разрешить повтор за день)"""
-import argparse, datetime, json, os, sys
+import argparse, datetime, json, os, sys, tempfile
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(BASE)
 MSK = datetime.timezone(datetime.timedelta(hours=3))
 
 from pipeline import gemini, gh_release, render, stock_fetch, tts, trend_scout, youtube
+
+
+def write_json_atomic(path, data):
+    """Не оставляет повреждённый topics/metadata JSON при дисковом сбое."""
+    directory = os.path.dirname(path)
+    fd, temporary = tempfile.mkstemp(prefix=".state-", suffix=".tmp", dir=directory, text=True)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temporary, path)
+    finally:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+
 
 CHANNELS = {
     "funny": {
@@ -310,9 +329,14 @@ def run(channel, dry=False, test=False, no_long=False, force=False):
         if gh_release.daily_success_exists(channel, day):
             log(f"{channel}: выпуск за {day} уже опубликован, повтор пропущен")
             return
+        if gh_release.daily_pending_exists(channel, day):
+            log(f"{channel}: выпуск за {day} остался в pending после прошлого запуска; "
+                "автоматический повтор остановлен до сверки площадок")
+            return
 
     ch = CHANNELS[channel]
-    data = json.load(open(ch["topics"], encoding="utf-8"))
+    with open(ch["topics"], encoding="utf-8") as f:
+        data = json.load(f)
 
     yt = None
     if not dry and not test:
@@ -343,8 +367,7 @@ def run(channel, dry=False, test=False, no_long=False, force=False):
 
     meta = gemini.make_metadata(topic["subject"], ch["name"], ch["style_desc"],
                                 ch["fallback_meta"])
-    json.dump({"meta": meta}, open(os.path.join(work_dir, "metadata.json"), "w",
-                                  encoding="utf-8"), ensure_ascii=False, indent=2)
+    write_json_atomic(os.path.join(work_dir, "metadata.json"), {"meta": meta})
     log(f"Название: {meta['title']}")
 
     urls, platforms, errors = {}, {}, {}
@@ -377,6 +400,9 @@ def run(channel, dry=False, test=False, no_long=False, force=False):
 
     shorts = make_video(ch, topic, "shorts", work_dir)
     if not test:
+        # Pending записывается до первого внешнего POST. Если процесс пропадёт после
+        # принятия ролика площадкой, следующий запуск остановится вместо слепого дубля.
+        gh_release.mark_daily_pending(channel, day, topic["id"], log=log)
         vid = publish_version(shorts, meta, "shorts")
     else:
         vid = None
@@ -399,13 +425,13 @@ def run(channel, dry=False, test=False, no_long=False, force=False):
         topic["used_at"] = f"{datetime.datetime.now():%Y-%m-%d %H:%M}"
         if vid:
             topic["video_id"] = vid
-        json.dump(data, open(ch["topics"], "w", encoding="utf-8"),
-                  ensure_ascii=False, indent=2)
+        write_json_atomic(ch["topics"], data)
         # Маркер защищает день от повторной генерации, а status/errors показывают,
         # какие площадки действительно приняли ролик, а какие завершились ошибкой.
         gh_release.mark_daily_success(
             channel, day, topic["id"], urls,
             platforms=platforms, errors=errors, log=log)
+        gh_release.clear_daily_pending(channel, day, log=log)
     result = "; ".join(f"{k}: {v}" for k, v in urls.items()) or "без YouTube"
     if errors:
         result += "; ошибки: " + ", ".join(sorted(errors))
