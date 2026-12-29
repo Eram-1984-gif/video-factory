@@ -192,6 +192,11 @@ _AMBIGUOUS_SCENE_TAGS = {
     "historical", "vintage", "people", "man", "woman", "city", "water",
 }
 
+_REAL_ISS_REJECT = (
+    "futuristic", "sci fi", "science fiction", "fantasy", "alien",
+    "extraterrestrial", "ufo", "bird",
+)
+
 _VISUAL_DISAMBIGUATION = (
     {
         "trigger": ("wow", "signal"),
@@ -205,6 +210,14 @@ _VISUAL_DISAMBIGUATION = (
             "signal system", "audio", "wow flutter", "sound mixer", "concert",
         ),
     },
+    # Для реальной МКС недостаточно общего тега space station: фантастическая
+    # станция, инопланетный пейзаж или птица не иллюстрируют быт экипажа.
+    {"trigger": ("international", "space", "station"), "reject": _REAL_ISS_REJECT},
+    {"trigger": ("мкс",), "reject": _REAL_ISS_REJECT},
+    # Если диктор прямо называет рыжую лису, полярная лиса не подходит даже
+    # при совпадающем общем теге fox. Без accept правило только отбраковывает.
+    {"trigger": ("red", "fox"), "reject": ("arctic fox", "polar fox", "white fox")},
+    {"trigger": ("рыж", "лис"), "reject": ("arctic fox", "polar fox", "white fox")},
 )
 
 
@@ -223,7 +236,8 @@ def _scene_matches(tags, scene):
         if all(_visual_word_hit(source, word) for word in rule["trigger"]):
             if any(_normalise_tags(term) in tags for term in rule["reject"]):
                 return False
-            return any(_normalise_tags(term) in tags for term in rule["accept"])
+            if rule.get("accept"):
+                return any(_normalise_tags(term) in tags for term in rule["accept"])
     required = []
     for word in scene.get("must_tags") or []:
         word = _normalise_tags(word)
@@ -244,8 +258,10 @@ def specific_subject_tags(words):
 # Общие слова могут объединять разные виды. Таблица расширяется новыми
 # подтверждёнными парами, а проверка одинаково работает для видео и фото.
 _SUBJECT_TAG_CONFLICTS = {
-    "panda": (r"\bred\s+pandas?\b", r"\blesser\s+pandas?\b", r"\bailurus\b"),
-    "giant panda": (r"\bred\s+pandas?\b", r"\blesser\s+pandas?\b", r"\bailurus\b"),
+    "panda": (r"\bred\s+pandas?\b", r"\blesser\s+pandas?\b", r"\bailurus\b",
+              r"\baliens?\b", r"\bextraterrestrials?\b", r"\bufos?\b"),
+    "giant panda": (r"\bred\s+pandas?\b", r"\blesser\s+pandas?\b", r"\bailurus\b",
+                    r"\baliens?\b", r"\bextraterrestrials?\b", r"\bufos?\b"),
 }
 
 
