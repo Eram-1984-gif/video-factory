@@ -321,8 +321,22 @@ def publish_extra(path, meta, kind, ch, stamp, topic, log=print):
     return platforms, errors
 
 
+def is_stale_scheduled_run(now=None, event_name=None):
+    """Запоздавший schedule после полуночи МСК не должен занимать новый день."""
+    event = os.environ.get("GITHUB_EVENT_NAME") if event_name is None else event_name
+    if event != "schedule":
+        return False
+    current = now or datetime.datetime.now(datetime.timezone.utc)
+    return current.astimezone(MSK).date() != current.date()
+
+
 def run(channel, dry=False, test=False, no_long=False, force=False):
-    day = datetime.datetime.now(MSK).strftime("%Y%m%d")
+    now_utc = datetime.datetime.now(datetime.timezone.utc)
+    day = now_utc.astimezone(MSK).strftime("%Y%m%d")
+    if is_stale_scheduled_run(now_utc):
+        log(f"{channel}: запоздавший scheduled-запуск пришёл после полуночи МСК; "
+            "сборка следующего дня пропущена, чтобы не блокировать точный внешний запуск")
+        return
     if not dry and not test and not force:
         # Release — общий независимый реестр для ручного и scheduled-запуска.
         # Если API архива недоступен, лучше остановиться, чем опубликовать дубль.

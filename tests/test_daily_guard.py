@@ -1,3 +1,4 @@
+import datetime
 import json
 import os
 import tempfile
@@ -28,6 +29,25 @@ class DailyReleaseMarkerTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "stop after guard"):
                 run_daily.run("funny", force=True)
         guard.assert_not_called()
+
+    def test_delayed_schedule_after_msk_midnight_does_not_claim_next_day(self):
+        # Фактический Funny run 52389088452: 28.12 21:26 UTC = 29.12 00:26 МСК.
+        now = datetime.datetime(2026, 12, 28, 21, 26, tzinfo=datetime.timezone.utc)
+        self.assertTrue(run_daily.is_stale_scheduled_run(now, "schedule"))
+        self.assertFalse(run_daily.is_stale_scheduled_run(now, "repository_dispatch"))
+        self.assertFalse(run_daily.is_stale_scheduled_run(now, "workflow_dispatch"))
+
+    def test_schedule_during_the_same_msk_day_is_allowed(self):
+        now = datetime.datetime(2026, 12, 29, 11, 7, tzinfo=datetime.timezone.utc)
+        self.assertFalse(run_daily.is_stale_scheduled_run(now, "schedule"))
+
+    def test_stale_schedule_stops_before_release_and_topic_checks(self):
+        with patch.object(run_daily, "is_stale_scheduled_run", return_value=True), \
+             patch.object(run_daily.gh_release, "daily_success_exists") as guard, \
+             patch.object(run_daily.json, "load") as load:
+            run_daily.run("movies")
+        guard.assert_not_called()
+        load.assert_not_called()
 
     def test_success_marker_is_channel_and_day_specific(self):
         release = {"assets": [{"name": "20261223_funny_success.json"}]}
