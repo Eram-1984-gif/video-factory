@@ -29,6 +29,7 @@ def _edge_synthesize(text, audio_path, srt_path, voice, attempts, log):
                         sub.feed(chunk)
             with open(srt_path, "w", encoding="utf-8") as f:
                 f.write(sub.get_srt())
+            _split_long_srt(srt_path)
             if not os.path.exists(audio_path) or os.path.getsize(audio_path) < 20000:
                 raise RuntimeError("файл озвучки подозрительно маленький")
             log(f"TTS: озвучка готова ({cur})")
@@ -93,10 +94,49 @@ def _srt_time(seconds):
     return f"{hours:02d}:{minutes:02d}:{secs:02d},{millis:03d}"
 
 
+def _srt_seconds(value):
+    hours, minutes, rest = value.strip().split(":")
+    seconds, millis = rest.split(",")
+    return int(hours) * 3600 + int(minutes) * 60 + int(seconds) + int(millis) / 1000
+
+
+def _split_long_srt(srt_path, max_words=5):
+    """Делит длинные cue Edge на короткие фразы, сохраняя общий тайминг."""
+    with open(srt_path, encoding="utf-8") as f:
+        raw = f.read().replace("\r\n", "\n").strip()
+    rows = []
+    for block in raw.split("\n\n"):
+        lines = [line.strip() for line in block.split("\n") if line.strip()]
+        timing_index = next((i for i, line in enumerate(lines) if "-->" in line), None)
+        if timing_index is None:
+            continue
+        start_raw, end_raw = [x.strip() for x in lines[timing_index].split("-->")]
+        start, end = _srt_seconds(start_raw), _srt_seconds(end_raw)
+        words = " ".join(lines[timing_index + 1:]).split()
+        groups = [" ".join(words[i:i + max_words])
+                  for i in range(0, len(words), max_words)]
+        if not groups:
+            continue
+        weights = [max(1, len(group)) for group in groups]
+        total_weight = sum(weights)
+        cursor = start
+        for group_index, (group, weight) in enumerate(zip(groups, weights)):
+            group_end = (end if group_index == len(groups) - 1 else
+                         cursor + (end - start) * weight / total_weight)
+            rows.append((cursor, group_end, group))
+            cursor = group_end
+    if not rows:
+        raise RuntimeError("Edge TTS вернул пустые или некорректные субтитры")
+    with open(srt_path, "w", encoding="utf-8") as f:
+        f.write("\n\n".join(
+            f"{index}\n{_srt_time(start)} --> {_srt_time(end)}\n{group}"
+            for index, (start, end, group) in enumerate(rows, 1)) + "\n")
+
+
 def _write_approximate_srt(text, srt_path, duration):
     """У Gemini нет word boundaries: равномерно распределяем короткие фразы по аудио."""
     words = text.split()
-    groups = [" ".join(words[i:i + 6]) for i in range(0, len(words), 6)]
+    groups = [" ".join(words[i:i + 5]) for i in range(0, len(words), 5)]
     if not groups or duration <= 0:
         raise RuntimeError("Не удалось построить субтитры для Gemini TTS")
     weights = [max(1, len(group)) for group in groups]

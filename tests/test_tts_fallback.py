@@ -2,9 +2,9 @@ import base64
 import os
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from pipeline import tts
+from pipeline import render, tts
 
 
 class TtsFallbackTests(unittest.TestCase):
@@ -42,7 +42,44 @@ class TtsFallbackTests(unittest.TestCase):
                 content = handle.read()
         self.assertIn("00:00:00,000 -->", content)
         self.assertIn("00:00:03,500", content)
-        self.assertIn("Раз два три четыре пять шесть", content)
+        self.assertIn("Раз два три четыре пять", content)
+        self.assertNotIn("Раз два три четыре пять шесть", content)
+
+    def test_long_edge_subtitles_are_split_without_losing_timing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "voice.srt")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(
+                    "1\n00:00:01,000 --> 00:00:05,000\n"
+                    "один два три четыре пять шесть семь восемь девять десять\n")
+            tts._split_long_srt(path)
+            with open(path, encoding="utf-8") as handle:
+                content = handle.read()
+        self.assertIn("один два три четыре пять", content)
+        self.assertIn("шесть семь восемь девять десять", content)
+        self.assertIn("00:00:01,000 -->", content)
+        self.assertIn("00:00:05,000", content)
+        for block in content.strip().split("\n\n"):
+            self.assertLessEqual(len(block.splitlines()[2].split()), 5)
+
+    def test_vertical_subtitles_use_compact_font_outline_and_margin(self):
+        with tempfile.TemporaryDirectory() as folder:
+            srt = os.path.join(folder, "voice.srt")
+            out = os.path.join(folder, "final.mp4")
+            with open(srt, "w", encoding="utf-8") as handle:
+                handle.write("1\n00:00:00,000 --> 00:00:02,000\nКороткая фраза\n")
+            completed = Mock(returncode=0, stderr="")
+            with patch.object(render.stock_fetch, "_bins",
+                              return_value=("ffmpeg", "ffprobe")), \
+                 patch.object(render.subprocess, "run", return_value=completed) as run:
+                render._assemble([(0, 0.0, 2.0)], ["clip.mp4"], "voice.mp3",
+                                 srt, out, "9:16", 2.0, lambda _msg: None)
+        command = run.call_args.args[0]
+        filters = command[command.index("-filter_complex") + 1]
+        self.assertIn("FontSize=7", filters)
+        self.assertIn("Outline=1", filters)
+        self.assertIn("MarginV=35", filters)
+        self.assertNotIn("FontSize=14", filters)
 
 
 if __name__ == "__main__":

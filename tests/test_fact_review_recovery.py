@@ -12,11 +12,20 @@ class FactReviewRecoveryTests(unittest.TestCase):
         call.assert_called_once()
 
     def test_review_retries_malformed_json(self):
+        payload = ('{"issues": [{"quote": "Текст", '
+                   '"problem": "Конкретная ошибка", "fix": "Исправление"}]}')
         with patch.object(
-                gemini, "_call",
-                side_effect=["не JSON", '{"issues": ["Конкретная ошибка"]}']) as call:
+                gemini, "_call", side_effect=["не JSON", payload]) as call:
             issues = gemini.review_script("Тема", "Текст")
-        self.assertEqual(issues, ["Конкретная ошибка"])
+        self.assertEqual(len(issues), 1)
+        self.assertIn("Конкретная ошибка", issues[0])
+        self.assertEqual(call.call_count, 2)
+
+    def test_unstructured_string_issue_is_retried_instead_of_blocking(self):
+        legacy = '{"issues": ["Общее замечание без доказательной цитаты"]}'
+        with patch.object(
+                gemini, "_call", side_effect=[legacy, '{"issues": []}']) as call:
+            self.assertEqual(gemini.review_script("Тема", "Текст"), [])
         self.assertEqual(call.call_count, 2)
 
     def test_persistent_invalid_review_json_fails_closed_with_real_component(self):
@@ -69,6 +78,7 @@ class FactReviewRecoveryTests(unittest.TestCase):
             self.assertEqual(gemini.review_script("Тема", "Верный текст"), [])
         prompt = call.call_args.args[0]
         self.assertIn("Не блокируй за отсутствие дополнительного контекста", prompt)
+        self.assertIn("но так и не раскрывает их", prompt)
         self.assertIn("notes", prompt)
 
     def test_writer_omits_doubtful_stories_instead_of_repeating_them(self):
@@ -80,6 +90,8 @@ class FactReviewRecoveryTests(unittest.TestCase):
         prompt = call.call_args_list[0].args[0]
         self.assertIn("совсем не включай его", prompt)
         self.assertIn("декорации и города съёмок", prompt)
+        self.assertIn("заверши текст прямым ответом", prompt)
+        self.assertIn("не повторяй обещание интриги", prompt)
 
 
 if __name__ == "__main__":
