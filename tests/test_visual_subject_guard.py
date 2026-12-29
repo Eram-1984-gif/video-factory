@@ -237,6 +237,30 @@ class VisualSubjectGuardTests(unittest.TestCase):
                 gemini.make_script("Тема", "Стиль", log=lambda _msg: None)
         review.assert_not_called()
 
+    def test_fact_review_feedback_is_sent_to_the_next_generation_attempt(self):
+        first = "Первый вариант сценария. " * 65
+        second = "Исправленный вариант сценария. " * 65
+        with patch.object(gemini, "_call", side_effect=[first, second]) as call, \
+             patch.object(gemini, "review_script",
+                          side_effect=[["Исправь дату на 1949 год"], []]):
+            result = gemini.make_script("Тема", "Стиль", log=lambda _msg: None)
+        self.assertEqual(result, second.strip())
+        self.assertEqual(call.call_count, 2)
+        retry_prompt = call.call_args_list[1].args[0]
+        self.assertIn("Предыдущая версия отклонена", retry_prompt)
+        self.assertIn("Исправь дату на 1949 год", retry_prompt)
+
+    def test_short_answer_retry_restores_required_length(self):
+        short = "Слишком короткий ответ"
+        full = "Полный вариант сценария. " * 65
+        with patch.object(gemini, "_call", side_effect=[short, full]) as call, \
+             patch.object(gemini, "review_script", return_value=[]):
+            result = gemini.make_script("Тема", "Стиль", log=lambda _msg: None)
+        self.assertEqual(result, full.strip())
+        retry_prompt = call.call_args_list[1].args[0]
+        self.assertIn("только 3 слов", retry_prompt)
+        self.assertIn("110-120 слов", retry_prompt)
+
 
 if __name__ == "__main__":
     unittest.main()
