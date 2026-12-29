@@ -46,6 +46,10 @@ def script_fact_issues(subject, script):
         )
         if any(re.search(pattern, text) for pattern in sensational):
             issues.append("Недокументированная сенсация о засекреченном расследовании или неопознанном существе подана как факт")
+        if "амитвил" in text and (
+                re.search(r"нечто\s+живо", text)
+                or re.search(r"до\s+сих\s+пор\s+жд[её]т\s+нового\s+хозяина", text)):
+            issues.append("Паранормальная история Амитвилля подана как доказанный факт; нужно обозначить её спорность")
     return issues
 
 
@@ -206,11 +210,11 @@ def make_metadata(subject, channel_name, style_desc, fallback):
     """JSON: title/description/hashtags/tags. При сбое — fallback-шаблон."""
     prompt = (
         f"Ты — SMM-специалист YouTube-канала {style_desc} «{channel_name}». "
-        f"Тема ролика: «{subject}». Придумай:\n"
+        f"Тема видео: «{subject}». Придумай:\n"
         "1) title — цепляющее название на русском до 70 символов с 1-2 эмодзи, "
         "без кликбейт-вранья;\n"
         "2) description — 2-3 коротких абзаца на русском: интрига, что узнает "
-        f"зритель, призыв подписаться на «{channel_name}»;\n"
+        "зритель, призыв подписаться на «{channel_name}»;\n"
         "3) hashtags — ровно 12 хештегов на русском и английском через пробел, "
         "первые 3 самые важные;\n"
         "4) tags — 10 поисковых тегов списком.\n"

@@ -86,6 +86,7 @@ class VisualSubjectGuardTests(unittest.TestCase):
 
     def test_unknown_main_subject_does_not_stop_scene_generation(self):
         for name, (_category, subject, _required, _generic, _scene_tag) in CHANNEL_CASES.items():
+            channel = run_daily.CHANNELS[name]
             with self.subTest(channel=name), \
                  patch.object(run_daily.gemini, "make_script", return_value="текст"), \
                  patch.object(run_daily.tts, "synthesize"), \
@@ -154,8 +155,8 @@ class VisualSubjectGuardTests(unittest.TestCase):
                           return_value=(["/tmp/photo.mp4"], 8)) as photos:
             result = stock_fetch.fetch_scene_clip(
                 _scene(), "/tmp/mats", required_tags=["otter"], log=lambda _msg: None)
-        self.assertEqual(result, "/tmp/photo.mp4")
-        self.assertEqual(photos.call_args.kwargs["required_tags"], ["otter"])
+            self.assertEqual(result, "/tmp/photo.mp4")
+            self.assertEqual(photos.call_args.kwargs["required_tags"], ["otter"])
 
     def test_general_pool_can_use_photos_without_pixabay_key(self):
         with patch.dict(os.environ, {}, clear=True), \
@@ -163,8 +164,8 @@ class VisualSubjectGuardTests(unittest.TestCase):
                           return_value=(["/tmp/photo.mp4"], 8)) as photos:
             result = stock_fetch.fetch_clips(
                 ["otter"], ["otter"], 30, "/tmp/mats", log=lambda _msg: None)
-        self.assertEqual(result, ["/tmp/photo.mp4"])
-        self.assertEqual(photos.call_args.args[0], ["otter"])
+            self.assertEqual(result, ["/tmp/photo.mp4"])
+            self.assertEqual(photos.call_args.args[0], ["otter"])
     def test_wow_signal_rejects_railway_and_accepts_radio_astronomy(self):
         scene = {"text": "Радиотелескоп принял сигнал «Вау»",
                  "queries": ["Wow signal", "Big Ear"], "must_tags": ["signal"]}
@@ -218,6 +219,73 @@ class VisualSubjectGuardTests(unittest.TestCase):
         pool.assert_not_called()
         plans = render.call_args.args[0]
         self.assertEqual(plans, [(["/tmp/first.mp4"], 5), (["/tmp/card.mp4"], 5)])
+
+    def test_giant_panda_requirement_rejects_alien_composite(self):
+        hits = [_hit(1, "giant panda, panda, alien, extraterrestrial, animal"),
+                _hit(2, "giant panda, panda, bear, snow, animal")]
+        candidates = stock_fetch._candidates(
+            hits, ["animal"], True, set(), required_tags=["giant panda"])
+        self.assertEqual([item[4] for item in candidates], [2])
+
+        photos = [stock_fetch._photo(
+                      "pixabay", 1, "https://img.test/alien.jpg", 720, 1280,
+                      "giant panda, panda, alien, extraterrestrial, animal", "alien"),
+                  stock_fetch._photo(
+                      "pixabay", 2, "https://img.test/panda.jpg", 720, 1280,
+                      "giant panda, panda, bear, snow, animal", "panda")]
+        candidates = stock_fetch._photo_candidates(
+            photos, ["animal"], True, set(), required_tags=["giant panda"])
+        self.assertEqual([item["id"] for item in candidates], ["pixabay_2"])
+
+    def test_real_iss_scene_rejects_futuristic_station_alien_landscape_and_bird(self):
+        scenes = [
+            {"text": "Международная космическая станция движется по орбите",
+             "queries": ["International Space Station", "ISS orbit"],
+             "must_tags": ["station"]},
+            {"text": "Экипаж МКС смотрит в иллюминатор",
+             "queries": ["ISS window"], "must_tags": ["station"]},
+        ]
+        bad_tags = (
+            "international space station, futuristic, sci fi",
+            "international space station, alien landscape, extraterrestrial",
+            "international space station, bird, window",
+        )
+        for scene in scenes:
+            for tags in bad_tags:
+                with self.subTest(scene=scene["text"], tags=tags):
+                    candidates = stock_fetch._candidates(
+                        [_hit(1, tags)], ["station"], True, set(),
+                        required_tags=["international space station"], scene=scene)
+                    self.assertEqual(candidates, [])
+            good = stock_fetch._candidates(
+                [_hit(2, "international space station, earth, orbit")],
+                ["station"], True, set(),
+                required_tags=["international space station"], scene=scene)
+            self.assertEqual([item[4] for item in good], [2])
+
+    def test_red_fox_scene_rejects_arctic_fox_but_accepts_red_fox(self):
+        scenes = [
+            {"text": "Зимняя охота рыжих хищниц", "queries": ["red fox snow"],
+             "must_tags": ["fox"]},
+            {"text": "Рыжая лиса ныряет в сугроб", "queries": ["fox snow"],
+             "must_tags": ["fox"]},
+        ]
+        for scene in scenes:
+            with self.subTest(scene=scene["text"]):
+                hits = [_hit(1, "arctic fox, white fox, snow"),
+                        _hit(2, "red fox, fox, snow")]
+                candidates = stock_fetch._candidates(
+                    hits, ["fox"], True, set(), required_tags=["fox"], scene=scene)
+                self.assertEqual([item[4] for item in candidates], [2])
+
+    def test_amityville_paranormal_claim_is_not_allowed_as_real_event(self):
+        subject = "5 ужасов, основанных на реальных событиях"
+        paranormal = ("Семья Амитвилля переехала в дом, где их ждало нечто живое, "
+                      "и это нечто до сих пор ждёт нового хозяина.")
+        self.assertTrue(gemini.script_fact_issues(subject, paranormal))
+        neutral = ("История семьи Амитвилля легла в основу книги и фильма; "
+                   "свидетельства семьи остаются спорными.")
+        self.assertFalse(gemini.script_fact_issues(subject, neutral))
 
     def test_confirmed_exorcist_year_and_invented_classified_story_are_blocked(self):
         subject = "5 ужасов, основанных на реальных событиях"
