@@ -53,6 +53,22 @@ def script_fact_issues(subject, script):
     return issues
 
 
+def _parse_review_json(raw):
+    """Читает первый корректный объект даже при случайном тексте после JSON."""
+    if not isinstance(raw, str):
+        raise TypeError("ответ проверки фактов не является текстом")
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        start = raw.find("{")
+        if start < 0:
+            raise
+        data, _ = json.JSONDecoder().raw_decode(raw[start:])
+    if not isinstance(data, dict) or not isinstance(data.get("issues"), list):
+        raise ValueError("ожидался JSON-объект с массивом issues")
+    return data
+
+
 def review_script(subject, script):
     """Второй, смысловой контроль; не заменяет детерминированные правила."""
     prompt = (
@@ -66,8 +82,16 @@ def review_script(subject, script):
         "Ответь строго JSON без markdown: "
         '{"issues": ["конкретная ошибка и точное исправление"]}. '
         "Если подтверждённых проблем нет, верни пустой список.")
-    data = json.loads(_call(prompt, json_mode=True))
-    return [str(x).strip() for x in data.get("issues", []) if str(x).strip()]
+    last_error = None
+    for _ in range(3):
+        try:
+            data = _parse_review_json(_call(prompt, json_mode=True))
+        except (ValueError, TypeError) as e:
+            last_error = e
+            continue
+        return [str(x).strip() for x in data["issues"] if str(x).strip()]
+    raise RuntimeError(
+        f"Смысловая проверка вернула некорректный JSON после 3 попыток: {last_error}")
 
 
 def make_script(subject, style, kind="shorts", log=print):
@@ -214,7 +238,7 @@ def make_metadata(subject, channel_name, style_desc, fallback):
         "1) title — цепляющее название на русском до 70 символов с 1-2 эмодзи, "
         "без кликбейт-вранья;\n"
         "2) description — 2-3 коротких абзаца на русском: интрига, что узнает "
-        "зритель, призыв подписаться на «{channel_name}»;\n"
+        f"зритель, призыв подписаться на «{channel_name}»;\n"
         "3) hashtags — ровно 12 хештегов на русском и английском через пробел, "
         "первые 3 самые важные;\n"
         "4) tags — 10 поисковых тегов списком.\n"
