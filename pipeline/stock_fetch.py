@@ -214,6 +214,15 @@ _VISUAL_DISAMBIGUATION = (
     # станция, инопланетный пейзаж или птица не иллюстрируют быт экипажа.
     {"trigger": ("international", "space", "station"), "reject": _REAL_ISS_REJECT},
     {"trigger": ("мкс",), "reject": _REAL_ISS_REJECT},
+    # Расчёты Цвикки ищем в астрономии, а не в случайных пейзажах пустыни.
+    {"trigger": ("цвикки",),
+     "accept": ("zwicky", "coma cluster", "galaxy", "galaxies", "astronomer",
+                "observatory", "telescope"),
+     "reject": ("desert", "sand", "dune", "dunes")},
+    {"trigger": ("zwicky",),
+     "accept": ("zwicky", "coma cluster", "galaxy", "galaxies", "astronomer",
+                "observatory", "telescope"),
+     "reject": ("desert", "sand", "dune", "dunes")},
     # Если диктор прямо называет рыжую лису, полярная лиса не подходит даже
     # при совпадающем общем теге fox. Без accept правило только отбраковывает.
     {"trigger": ("red", "fox"), "reject": ("arctic fox", "polar fox", "white fox")},

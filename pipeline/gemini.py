@@ -142,16 +142,23 @@ def review_script(subject, script, return_details=False):
         '"notes": ["необязательное уточнение"]}. '
         "Если подтверждённых ошибок нет, верни пустой список issues.")
     last_error = None
+    review_prompt = prompt
     for _ in range(3):
         try:
-            data = _parse_review_json(_call(prompt, json_mode=True))
+            data = _parse_review_json(_call(review_prompt, json_mode=True))
             items = [_review_issue(x, script) for x in data["issues"]]
             if return_details:
                 return items
             return [_format_review_issue(x) for x in items]
         except (ValueError, TypeError) as e:
             last_error = e
-            continue
+            # Повтор слепым дублированием запроса часто возвращает ту же
+            # выдуманную цитату. Явно сообщаем причину отказа и исходный текст
+            # уже содержится в prompt, поэтому новую генерацию сценария не делаем.
+            review_prompt = prompt + (
+                f"\nПредыдущий ответ проверки отклонён: {e}. "
+                "Исправь JSON. В quote скопируй только дословный непрерывный "
+                "фрагмент из присланного сценария, без перефразирования.")
     raise RuntimeError(
         f"Смысловая проверка вернула некорректный JSON после 3 попыток: {last_error}")
 
@@ -161,7 +168,7 @@ def make_script(subject, style, kind="shorts", log=print):
     if kind == "shorts":
         words, seconds, min_words = "110-120 слов", "50-55 секунд", 60
     else:
-        words, seconds, min_words = "250-280 слов", "около 3 минут", 180
+        words, seconds, min_words = "250-280 слов", "около 3 минут", 250
     base_prompt = (
         f"{style}\n"
         f"Тема видео: «{subject}».\n"
