@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from pipeline import render, tts
+from pipeline import render, stock_fetch, tts
 
 
 class TtsFallbackTests(unittest.TestCase):
@@ -80,6 +80,29 @@ class TtsFallbackTests(unittest.TestCase):
         self.assertIn("Outline=1", filters)
         self.assertIn("MarginV=35", filters)
         self.assertNotIn("FontSize=14", filters)
+
+    def test_vertical_scene_card_keeps_text_inside_frame(self):
+        with tempfile.TemporaryDirectory() as folder:
+            def completed(cmd, **_kwargs):
+                with open(cmd[-1], "wb") as handle:
+                    handle.write(b"x" * 6001)
+                return Mock(returncode=0, stderr="")
+
+            with patch.object(stock_fetch, "_bins",
+                              return_value=("ffmpeg", "ffprobe")), \
+                 patch.object(stock_fetch.subprocess, "run",
+                              side_effect=completed) as run:
+                result = stock_fetch.make_scene_card(
+                    {"text": "На суше капибары настолько расслаблены, "
+                             "что на них буквально верхом катаются птицы"},
+                    folder, aspect="9:16")
+        self.assertTrue(result.endswith("card_00.mp4"))
+        command = run.call_args.args[0]
+        subtitle_filter = command[command.index("-vf") + 1]
+        self.assertIn("FontSize=10", subtitle_filter)
+        self.assertIn("MarginL=45", subtitle_filter)
+        self.assertIn("MarginR=45", subtitle_filter)
+        self.assertNotIn("FontSize=30", subtitle_filter)
 
 
 if __name__ == "__main__":
