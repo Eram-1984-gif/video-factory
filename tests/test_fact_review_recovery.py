@@ -81,6 +81,78 @@ class FactReviewRecoveryTests(unittest.TestCase):
         self.assertIn("но так и не раскрывает их", prompt)
         self.assertIn("notes", prompt)
 
+    def test_surgical_cleanup_removes_only_rejected_sentence(self):
+        script = ("Первое безопасное предложение. "
+                  "Учёные доказали невозможный факт. "
+                  "Последнее безопасное предложение.")
+        issues = [{"quote": "Учёные доказали невозможный факт",
+                   "problem": "Выдуманное исследование", "fix": "Удалить"}]
+        cleaned, removed = gemini._remove_rejected_sentences(script, issues)
+        self.assertEqual(
+            cleaned,
+            "Первое безопасное предложение. Последнее безопасное предложение.")
+        self.assertEqual(removed, ["Учёные доказали невозможный факт"])
+
+    def test_cleaned_script_is_rechecked_without_second_generation(self):
+        safe_before = "Капибары живут рядом с водой. " * 12
+        bad = "Учёные доказали невозможный факт о сердцебиении."
+        safe_after = "Они часто отдыхают группами. " * 3
+        script = safe_before + bad + " " + safe_after
+        payload = ('{"issues": [{"quote": "Учёные доказали невозможный факт '
+                   'о сердцебиении", "problem": "Выдуманное исследование", '
+                   '"fix": "Удалить утверждение"}]}')
+        with patch.object(
+                gemini, "_call",
+                side_effect=[script, payload, '{"issues": []}']) as call:
+            result = gemini.make_script("Капибары", "Стиль", log=lambda _msg: None)
+        self.assertEqual(result, (safe_before + safe_after).strip())
+        self.assertEqual(call.call_count, 3)
+        self.assertFalse(call.call_args_list[0].kwargs.get("json_mode", False))
+        self.assertTrue(call.call_args_list[1].kwargs.get("json_mode"))
+        self.assertTrue(call.call_args_list[2].kwargs.get("json_mode"))
+
+    def test_retry_contains_previous_text_and_forbids_new_facts(self):
+        first = "Первый вариант сценария. " * 65
+        second = "Исправленный вариант сценария. " * 65
+        with patch.object(gemini, "_call", side_effect=[first, second]) as call, \
+             patch.object(gemini, "review_script",
+                          side_effect=[["Удали неверную дату"], []]):
+            result = gemini.make_script("Тема", "Стиль", log=lambda _msg: None)
+        self.assertEqual(result, second.strip())
+        retry_prompt = call.call_args_list[1].args[0]
+        self.assertIn(first.strip(), retry_prompt)
+        self.assertIn("не создавай новую историю", retry_prompt)
+        self.assertIn("Не добавляй новые фактические утверждения", retry_prompt)
+        self.assertNotIn("Напиши текст заново", retry_prompt)
+
+    def test_too_short_cleaned_script_is_not_returned(self):
+        safe = "Раз два три четыре пять. " * 11
+        bad = "Это ложное утверждение добавляет десять слов в общий текст сценария."
+        script = safe + bad
+        issue = {"quote": "Это ложное утверждение",
+                 "problem": "Недостоверно", "fix": "Удалить"}
+        with patch.object(gemini, "_call", return_value=script), \
+             patch.object(gemini, "review_script", return_value=[issue]) as review:
+            with self.assertRaisesRegex(RuntimeError, "не прошёл проверку фактов"):
+                gemini.make_script("Тема", "Стиль", log=lambda _msg: None)
+        self.assertEqual(review.call_count, 3)
+
+    def test_cleaned_script_is_not_returned_when_second_review_rejects_it(self):
+        safe_before = "Капибары живут рядом с водой. " * 12
+        bad = "Учёные доказали невозможный факт о сердцебиении."
+        safe_after = "Они часто отдыхают группами. " * 3
+        script = safe_before + bad + " " + safe_after
+        bad_issue = {"quote": "Учёные доказали невозможный факт",
+                     "problem": "Выдумка", "fix": "Удалить"}
+        remaining_issue = {"quote": "Капибары живут рядом с водой",
+                           "problem": "Требует проверки", "fix": "Удалить"}
+        with patch.object(gemini, "_call", return_value=script), \
+             patch.object(gemini, "review_script",
+                          side_effect=[[bad_issue], [remaining_issue]] * 3) as review:
+            with self.assertRaisesRegex(RuntimeError, "не прошёл проверку фактов"):
+                gemini.make_script("Капибары", "Стиль", log=lambda _msg: None)
+        self.assertEqual(review.call_count, 6)
+
     def test_writer_omits_doubtful_stories_instead_of_repeating_them(self):
         script = "Полный вариант сценария. " * 65
         with patch.object(
