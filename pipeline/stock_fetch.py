@@ -366,7 +366,7 @@ def _unsplash_photo_search(query, per_page=30, portrait=True):
         "query": query, "per_page": min(per_page, 30), "content_filter": "high",
         "orientation": "portrait" if portrait else "landscape"})
     data = _get_json("https://api.unsplash.com/search/photos?" + params, tries=2,
-                     headers=headers, timeout=20)
+                     headers={"Authorization": "Client-ID " + key}, timeout=20)
     out = []
     for h in data.get("results", []):
         urls, links = h.get("urls") or {}, h.get("links") or {}
@@ -375,7 +375,7 @@ def _unsplash_photo_search(query, per_page=30, portrait=True):
             continue
         user = h.get("user") or {}
         tags = " ".join([h.get("alt_description") or "", h.get("description") or ""] +
-                        [t.get("name") for t in h.get("tags") or []])
+                        [t.get("name", "") for t in h.get("tags") or []])
         item = _photo(
             "unsplash", h.get("id"), url, h.get("width"), h.get("height"), tags,
             f"{user.get('name', 'Автор')} / Unsplash: {links.get('html', '')}",
@@ -400,7 +400,7 @@ def _openverse_photo_search(query, per_page=30, portrait=True):
         if not url:
             continue
         tags = " ".join([h.get("title") or ""] +
-                        [t.get("name") for t in h.get("tags") or []])
+                        [t.get("name", "") for t in h.get("tags") or []])
         license_name = " ".join(str(x or "") for x in
                                 (h.get("license"), h.get("license_version"))).strip()
         credit = (f"{h.get('title') or 'Изображение'} — {h.get('creator') or 'автор не указан'}, "
@@ -419,6 +419,7 @@ def _wikimedia_photo_search(query, per_page=30, portrait=True):
         "iiprop": "url|size|mime", "iiurlwidth": "1600"})
     data = _get_json("https://commons.wikimedia.org/w/api.php?" + params, tries=2, timeout=20)
     pages = (data.get("query") or {}).get("pages") or []
+    out = []
     for h in pages:
         info = (h.get("imageinfo") or [{}])[0]
         if info.get("mime") not in ("image/jpeg", "image/png", "image/webp"):
@@ -443,7 +444,7 @@ def _wordpress_photo_search(query, per_page=30, portrait=True):
     out = []
     for h in data if isinstance(data, list) else []:
         embedded = h.get("_embedded") or {}
-        media = embedded.get("wp:featuredmedia") or {}
+        media = (embedded.get("wp:featuredmedia") or [{}])[0]
         details = media.get("media_details") or {}
         sizes = details.get("sizes") or {}
         large = sizes.get("large") or sizes.get("full") or {}
@@ -452,15 +453,15 @@ def _wordpress_photo_search(query, per_page=30, portrait=True):
             continue
         plain = html.unescape(re.sub(r"<[^>]+>", " ", (h.get("content") or {}).get("rendered", "")))
         terms = []
-        for group in embedded.get("wp:term", []):
-            terms += [t.get("name") for t in group.get("taxonomy", []) if t.get("taxonomy") == "category"]
-        author = (embedded.get("author") or {}) if isinstance(embedded, dict) else {}
-        title = html.unescape(re.sub(r"<[^>]+>", " ", (h.get("title") or {}).get("rendered", "")))
+        for group in embedded.get("wp:term") or []:
+            terms += [t.get("name", "") for t in group if t.get("taxonomy") == "photo_tag"]
+        author = (embedded.get("author") or [{}])[0].get("name", "Автор")
+        title = html.unescape((h.get("title") or {}).get("rendered", ""))
         out.append(_photo(
             "wordpress", h.get("id"), url, large.get("width") or details.get("width"),
             large.get("height") or details.get("height"),
             " ".join([title, plain] + terms),
-            f"{author.get('name', 'Автор')} / WordPress Photo Directory: {h.get('link', '')}"))
+            f"{author} / WordPress Photo Directory: {h.get('link', '')}"))
     return out
 
 
@@ -697,7 +698,7 @@ def fetch_clips(queries, tag_words, need_seconds, dest_dir, aspect="9:16",
         try:
             hits = _pixabay_search(q, key)
         except Exception as e:
-            log(f"  сцена: поиск '{q}' не удался: {e}")
+            log(f"Pixabay поиск '{q}' не удался: {e}")
             continue
         picked += _candidates(hits, tag_words, want_portrait, seen_ids)
 
