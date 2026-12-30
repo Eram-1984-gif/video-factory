@@ -611,10 +611,12 @@ def make_scene_card(scene, dest_dir, aspect="9:16", index=0):
     wrapped = "\n".join(textwrap.wrap(text, width=width)[:9])
     with open(srt_path, "w", encoding="utf-8") as f:
         f.write(f"1\n00:00:00,000 --> 00:00:{int(PHOTO_SECONDS):02d},000\n{wrapped}\n")
-    font_size = 30 if aspect == "9:16" else 24
+    # libass заметно увеличивает вертикальный текст при последующем апскейле;
+    # компактный шрифт и боковые поля не дают словам выйти за границы кадра.
+    font_size = 10 if aspect == "9:16" else 24
     style = (f"FontName=Arial,FontSize={font_size},PrimaryColour=&HFFFFFF,"
              "OutlineColour=&H90000000,BorderStyle=1,Outline=1,Shadow=0,"
-             "Alignment=5,MarginV=80,WrapStyle=0")
+             "Alignment=5,MarginL=45,MarginR=45,MarginV=80,WrapStyle=0")
     cmd = [ffmpeg, "-y", "-v", "error", "-f", "lavfi", "-i",
            f"color=c=0x18202c:s={w}x{h}:d={PHOTO_SECONDS}",
            "-vf", f"subtitles='{srt_name}':force_style='{style}'",
