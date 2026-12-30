@@ -69,8 +69,8 @@ def _parse_review_json(raw):
     return data
 
 
-def _review_issue_text(item, script):
-    """Приводит замечание к тексту и привязывает его к реальной фразе сценария."""
+def _review_issue(item, script):
+    """Проверяет замечание и сохраняет дословную цитату для точечного удаления."""
     if not isinstance(item, dict):
         raise TypeError("замечание проверки должно быть объектом с цитатой и исправлением")
     values = []
@@ -82,10 +82,40 @@ def _review_issue_text(item, script):
     quote, problem, fix = values
     if quote not in script:
         raise ValueError("цитата замечания не найдена в проверяемом сценарии")
-    return f"{problem} Фрагмент: «{quote}». Исправление: {fix}"
+    return {"quote": quote, "problem": problem, "fix": fix}
 
 
-def review_script(subject, script):
+def _format_review_issue(issue):
+    if isinstance(issue, dict):
+        return (f"{issue['problem']} Фрагмент: «{issue['quote']}». "
+                f"Исправление: {issue['fix']}")
+    return str(issue)
+
+
+def _review_issue_text(item, script):
+    """Приводит замечание к тексту и привязывает его к реальной фразе сценария."""
+    return _format_review_issue(_review_issue(item, script))
+
+
+def _remove_rejected_sentences(script, issues):
+    """Удаляет только предложения с отвергнутыми цитатами, остальное сохраняет."""
+    quotes = [issue["quote"] for issue in issues
+              if isinstance(issue, dict) and issue.get("quote") in script]
+    if not quotes:
+        return script.strip(), []
+    sentences = [part.strip() for part in
+                 re.split(r"(?<=[.!?…])\s+", script.strip()) if part.strip()]
+    kept, removed = [], []
+    for sentence in sentences:
+        matched = [quote for quote in quotes if quote in sentence]
+        if matched:
+            removed.extend(matched)
+        else:
+            kept.append(sentence)
+    return " ".join(kept), removed
+
+
+def review_script(subject, script, return_details=False):
     """Второй, смысловой контроль; не заменяет детерминированные правила."""
     prompt = (
         f"Тема: «{subject}».\nТекст озвучки:\n«{script}»\n"
@@ -115,7 +145,10 @@ def review_script(subject, script):
     for _ in range(3):
         try:
             data = _parse_review_json(_call(prompt, json_mode=True))
-            return [_review_issue_text(x, script) for x in data["issues"]]
+            items = [_review_issue(x, script) for x in data["issues"]]
+            if return_details:
+                return items
+            return [_format_review_issue(x) for x in items]
         except (ValueError, TypeError) as e:
             last_error = e
             continue
@@ -148,39 +181,83 @@ def make_script(subject, style, kind="shorts", log=print):
         "место реальных событий, декорации и города съёмок; "
         "не обещай сенсационный финал, если для него нет достоверного материала; "
         "только чистый текст озвучки, без пояснений и заголовков.")
+
+    def check(text):
+        issues = script_fact_issues(subject, text)
+        review_failed = False
+        if not issues:
+            try:
+                issues = review_script(subject, text, return_details=True)
+            except Exception as e:
+                review_failed = True
+                issues = [f"Смысловая проверка недоступна: {e}"]
+        return issues, review_failed
+
     best = ""
     last_issues = []
     correction = ""
+    previous_text = ""
+    surgical_edit = False
     for _ in range(3):  # Исправляем замечания, а не повторяем один и тот же запрос
         prompt = base_prompt
         if correction:
-            prompt += ("\nПредыдущая версия отклонена. Напиши текст заново, "
-                       "обязательно устрани замечания:\n" + correction)
+            prompt += "\nПредыдущая версия отклонена."
+            if previous_text:
+                prompt += "\nПрежний текст:\n«" + previous_text + "»"
+            if surgical_edit:
+                prompt += (
+                    "\nОтредактируй только прежний текст, не создавай новую историю. "
+                    "Удали отвергнутые утверждения и сохрани остальные предложения "
+                    "без переписывания. Не добавляй новые фактические утверждения, "
+                    "числа, имена, события или объяснения. Если достоверного материала "
+                    "недостаточно, не выдумывай его.")
+            prompt += "\nОбязательно устрани замечания:\n" + correction
         text = _call(prompt).strip()
         for junk in ("```", "**", "##"):
             text = text.replace(junk, "")
         text = text.strip()
+        previous_text = text
         word_count = len(text.split())
         if word_count > len(best.split()):
             best = text
         if word_count < min_words:
             correction = (f"Прошлый ответ содержал только {word_count} слов. "
                           f"Нужен законченный текст: {words}, хронометраж {seconds}.")
+            surgical_edit = False
             log(f"Сценарий отклонён: только {word_count} слов, нужно {words}")
             continue
-        issues = script_fact_issues(subject, text)
-        review_failed = False
-        if not issues:
-            try:
-                issues = review_script(subject, text)
-            except Exception as e:
-                review_failed = True
-                issues = [f"Смысловая проверка недоступна: {e}"]
+        issues, review_failed = check(text)
         if not issues:
             return text
-        last_issues = issues
-        correction = "" if review_failed else "\n".join(f"- {x}" for x in issues)
-        log("Сценарий отклонён проверкой фактов: " + "; ".join(issues))
+        last_issues = [_format_review_issue(x) for x in issues]
+        log("Сценарий отклонён проверкой фактов: " + "; ".join(last_issues))
+        correction = ("" if review_failed else
+                      "\n".join(f"- {x}" for x in last_issues))
+        surgical_edit = not review_failed
+        if not review_failed:
+            cleaned, removed = _remove_rejected_sentences(text, issues)
+            if removed:
+                cleaned_count = len(cleaned.split())
+                if cleaned_count < min_words:
+                    previous_text = cleaned or text
+                    correction = (
+                        f"После удаления отвергнутых предложений осталось только "
+                        f"{cleaned_count} слов, нужно не менее {min_words}. Не возвращай "
+                        "удалённые утверждения и не заполняй текст новыми выдумками.")
+                    log("Очищенный сценарий слишком короткий; повторная генерация "
+                        "не должна возвращать отвергнутые факты")
+                    continue
+                cleaned_issues, cleaned_review_failed = check(cleaned)
+                if not cleaned_issues:
+                    log(f"Удалено отвергнутых предложений: {len(removed)}; "
+                        "очищенный сценарий прошёл повторную проверку")
+                    return cleaned
+                last_issues = [_format_review_issue(x) for x in cleaned_issues]
+                previous_text = cleaned
+                correction = ("" if cleaned_review_failed else
+                              "\n".join(f"- {x}" for x in last_issues))
+                surgical_edit = not cleaned_review_failed
+                log("Очищенный сценарий снова отклонён: " + "; ".join(last_issues))
     if last_issues:
         raise RuntimeError("Сценарий не прошёл проверку фактов: "
                            + "; ".join(last_issues))
