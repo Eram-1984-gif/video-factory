@@ -104,6 +104,27 @@ class TtsFallbackTests(unittest.TestCase):
         self.assertIn("MarginR=45", subtitle_filter)
         self.assertNotIn("FontSize=30", subtitle_filter)
 
+    def test_horizontal_scene_card_uses_compact_font_for_nine_lines(self):
+        with tempfile.TemporaryDirectory() as folder:
+            def completed(cmd, **_kwargs):
+                with open(cmd[-1], "wb") as handle:
+                    handle.write(b"x" * 6001)
+                return Mock(returncode=0, stderr="")
+
+            with patch.object(stock_fetch, "_bins",
+                              return_value=("ffmpeg", "ffprobe")), \
+                 patch.object(stock_fetch.subprocess, "run",
+                              side_effect=completed) as run:
+                result = stock_fetch.make_scene_card(
+                    {"text": "Длинная сцена с проверкой нижней границы кадра. " * 8},
+                    folder, aspect="16:9")
+        self.assertTrue(result.endswith("card_00.mp4"))
+        command = run.call_args.args[0]
+        subtitle_filter = command[command.index("-vf") + 1]
+        self.assertIn("FontSize=16", subtitle_filter)
+        self.assertIn("MarginV=80", subtitle_filter)
+        self.assertNotIn("FontSize=24", subtitle_filter)
+
 
 if __name__ == "__main__":
     unittest.main()
