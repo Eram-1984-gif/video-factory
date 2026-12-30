@@ -366,7 +366,7 @@ def _unsplash_photo_search(query, per_page=30, portrait=True):
         "query": query, "per_page": min(per_page, 30), "content_filter": "high",
         "orientation": "portrait" if portrait else "landscape"})
     data = _get_json("https://api.unsplash.com/search/photos?" + params, tries=2,
-                     headers={"Authorization": "Client-ID " + key}, timeout=20)
+                     headers=headers, timeout=20)
     out = []
     for h in data.get("results", []):
         urls, links = h.get("urls") or {}, h.get("links") or {}
@@ -375,7 +375,7 @@ def _unsplash_photo_search(query, per_page=30, portrait=True):
             continue
         user = h.get("user") or {}
         tags = " ".join([h.get("alt_description") or "", h.get("description") or ""] +
-                        [t.get("name", "") for t in h.get("tags") or []])
+                        [t.get("name") for t in h.get("tags") or []])
         item = _photo(
             "unsplash", h.get("id"), url, h.get("width"), h.get("height"), tags,
             f"{user.get('name', 'Автор')} / Unsplash: {links.get('html', '')}",
@@ -400,7 +400,7 @@ def _openverse_photo_search(query, per_page=30, portrait=True):
         if not url:
             continue
         tags = " ".join([h.get("title") or ""] +
-                        [t.get("name", "") for t in h.get("tags") or []])
+                        [t.get("name") for t in h.get("tags") or []])
         license_name = " ".join(str(x or "") for x in
                                 (h.get("license"), h.get("license_version"))).strip()
         credit = (f"{h.get('title') or 'Изображение'} — {h.get('creator') or 'автор не указан'}, "
@@ -419,7 +419,6 @@ def _wikimedia_photo_search(query, per_page=30, portrait=True):
         "iiprop": "url|size|mime", "iiurlwidth": "1600"})
     data = _get_json("https://commons.wikimedia.org/w/api.php?" + params, tries=2, timeout=20)
     pages = (data.get("query") or {}).get("pages") or []
-    out = []
     for h in pages:
         info = (h.get("imageinfo") or [{}])[0]
         if info.get("mime") not in ("image/jpeg", "image/png", "image/webp"):
@@ -444,7 +443,7 @@ def _wordpress_photo_search(query, per_page=30, portrait=True):
     out = []
     for h in data if isinstance(data, list) else []:
         embedded = h.get("_embedded") or {}
-        media = (embedded.get("wp:featuredmedia") or [{}])[0]
+        media = embedded.get("wp:featuredmedia") or {}
         details = media.get("media_details") or {}
         sizes = details.get("sizes") or {}
         large = sizes.get("large") or sizes.get("full") or {}
@@ -453,15 +452,15 @@ def _wordpress_photo_search(query, per_page=30, portrait=True):
             continue
         plain = html.unescape(re.sub(r"<[^>]+>", " ", (h.get("content") or {}).get("rendered", "")))
         terms = []
-        for group in embedded.get("wp:term") or []:
-            terms += [t.get("name", "") for t in group if t.get("taxonomy") == "photo_tag"]
-        author = (embedded.get("author") or [{}])[0].get("name", "Автор")
-        title = html.unescape((h.get("title") or {}).get("rendered", ""))
+        for group in embedded.get("wp:term", []):
+            terms += [t.get("name") for t in group.get("taxonomy", []) if t.get("taxonomy") == "category"]
+        author = (embedded.get("author") or {}) if isinstance(embedded, dict) else {}
+        title = html.unescape(re.sub(r"<[^>]+>", " ", (h.get("title") or {}).get("rendered", "")))
         out.append(_photo(
             "wordpress", h.get("id"), url, large.get("width") or details.get("width"),
             large.get("height") or details.get("height"),
             " ".join([title, plain] + terms),
-            f"{author} / WordPress Photo Directory: {h.get('link', '')}"))
+            f"{author.get('name', 'Автор')} / WordPress Photo Directory: {h.get('link', '')}"))
     return out
 
 
@@ -611,9 +610,10 @@ def make_scene_card(scene, dest_dir, aspect="9:16", index=0):
     wrapped = "\n".join(textwrap.wrap(text, width=width)[:9])
     with open(srt_path, "w", encoding="utf-8") as f:
         f.write(f"1\n00:00:00,000 --> 00:00:{int(PHOTO_SECONDS):02d},000\n{wrapped}\n")
-    # libass заметно увеличивает вертикальный текст при последующем апскейле;
-    # компактный шрифт и боковые поля не дают словам выйти за границы кадра.
-    font_size = 10 if aspect == "9:16" else 24
+    # libass заметно увеличивает текст при последующем апскейле. Для длинной
+    # горизонтальной карточки девять строк при FontSize=24 выходят за нижний край.
+    # Компактный шрифт и поля сохраняют весь текст внутри обоих форматов.
+    font_size = 10 if aspect == "9:16" else 16
     style = (f"FontName=Arial,FontSize={font_size},PrimaryColour=&HFFFFFF,"
              "OutlineColour=&H90000000,BorderStyle=1,Outline=1,Shadow=0,"
              "Alignment=5,MarginL=45,MarginR=45,MarginV=80,WrapStyle=0")
@@ -697,7 +697,7 @@ def fetch_clips(queries, tag_words, need_seconds, dest_dir, aspect="9:16",
         try:
             hits = _pixabay_search(q, key)
         except Exception as e:
-            log(f"Pixabay поиск '{q}' не удался: {e}")
+            log(f"  сцена: поиск '{q}' не удался: {e}")
             continue
         picked += _candidates(hits, tag_words, want_portrait, seen_ids)
 
