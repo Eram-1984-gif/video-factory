@@ -205,7 +205,7 @@ def make_script(subject, style, kind="shorts", log=print):
     correction = ""
     previous_text = ""
     surgical_edit = False
-    for _ in range(3):  # Исправляем замечания, а не повторяем один и тот же запрос
+    for _ in range(4):  # Исправляем замечания, а не повторяем один и тот же запрос
         prompt = base_prompt
         if correction:
             prompt += "\nПредыдущая версия отклонена."
@@ -218,6 +218,11 @@ def make_script(subject, style, kind="shorts", log=print):
                     "без переписывания. Не добавляй новые фактические утверждения, "
                     "числа, имена, события или объяснения. Если достоверного материала "
                     "недостаточно, не выдумывай его.")
+            else:
+                prompt += (
+                    "\nНапиши текст заново, не сокращай прежний вариант. Сохрани "
+                    "только достоверные сведения и набери полную длину за счёт других "
+                    "проверяемых фактов по теме. Не повторяй отвергнутые утверждения.")
             prompt += "\nОбязательно устрани замечания:\n" + correction
         text = _call(prompt).strip()
         for junk in ("```", "**", "##"):
@@ -228,6 +233,9 @@ def make_script(subject, style, kind="shorts", log=print):
         if word_count > len(best.split()):
             best = text
         if word_count < min_words:
+            # Короткая последняя попытка не должна маскироваться под старую
+            # ошибку проверки фактов: итоговая причина обязана быть актуальной.
+            last_issues = []
             correction = (f"Прошлый ответ содержал только {word_count} слов. "
                           f"Нужен законченный текст: {words}, хронометраж {seconds}.")
             surgical_edit = False
@@ -250,7 +258,12 @@ def make_script(subject, style, kind="shorts", log=print):
                     correction = (
                         f"После удаления отвергнутых предложений осталось только "
                         f"{cleaned_count} слов, нужно не менее {min_words}. Не возвращай "
-                        "удалённые утверждения и не заполняй текст новыми выдумками.")
+                        "удалённые утверждения и не заполняй текст новыми выдумками.\n"
+                        "Отвергнутые замечания:\n"
+                        + "\n".join(f"- {x}" for x in last_issues))
+                    # Только удалять предложения и одновременно восстановить полную
+                    # длину невозможно. Разрешаем новую версию, но не отвергнутые факты.
+                    surgical_edit = False
                     log("Очищенный сценарий слишком короткий; повторная генерация "
                         "не должна возвращать отвергнутые факты")
                     continue
@@ -263,7 +276,9 @@ def make_script(subject, style, kind="shorts", log=print):
                 previous_text = cleaned
                 correction = ("" if cleaned_review_failed else
                               "\n".join(f"- {x}" for x in last_issues))
-                surgical_edit = not cleaned_review_failed
+                # Очистка не дала валидного сценария: дальнейшее удаление только
+                # сократит его. Следующая версия создаётся заново и снова проверяется.
+                surgical_edit = False
                 log("Очищенный сценарий снова отклонён: " + "; ".join(last_issues))
     if last_issues:
         raise RuntimeError("Сценарий не прошёл проверку фактов: "
