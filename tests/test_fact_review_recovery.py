@@ -154,7 +154,7 @@ class FactReviewRecoveryTests(unittest.TestCase):
              patch.object(gemini, "review_script",
                           side_effect=[[bad_issue], [remaining_issue]] * 4) as review:
             with self.assertRaisesRegex(RuntimeError, "не прошёл проверку фактов"):
-                gemini.make_script("Тема", "Стиль", log=lambda _msg: None)
+                gemini.make_script("Капибары", "Стиль", log=lambda _msg: None)
         self.assertEqual(review.call_count, 8)
 
     def test_grounded_call_enables_search_and_requires_grounding_metadata(self):
