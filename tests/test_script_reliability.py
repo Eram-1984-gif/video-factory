@@ -5,6 +5,13 @@ from pipeline import gemini, stock_fetch
 
 
 class ScriptReliabilityTests(unittest.TestCase):
+    def setUp(self):
+        patcher = patch.object(
+            gemini, "research_sources",
+            return_value=["https://example.com/verified-article"])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_long_script_retries_until_requested_duration(self):
         short = "Короткий текст. " + "слово " * 247
         complete = "Полный текст. " + "слово " * 248
