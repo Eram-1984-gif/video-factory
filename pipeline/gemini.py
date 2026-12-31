@@ -1,19 +1,20 @@
 # -*- coding: utf-8 -*-
 """Сценарий и SEO-метаданные через Gemini REST API.
 Ключ из переменной окружения GEMINI_KEY."""
-import json, os, re, urllib.error, urllib.request
+import json, os, re, urllib.error, urllib.parse, urllib.request
+import xml.etree.ElementTree as ET
 
 MODEL = "gemini-flash-lite-latest"
-# У Gemini 3 поиск доступен только на платном тарифе. Стабильная 2.5 Flash-Lite
-# поддерживает тот же generateContent + google_search и имеет бесплатную квоту.
-GROUNDED_MODEL = "gemini-2.5-flash-lite"
 RETRYABLE_HTTP = {408, 425, 429, 500, 502, 503, 504}
+MAX_SOURCE_URLS = 6
+NEWS_CANDIDATES = 8
 
 
-def _safe_api_error(exc, key):
+def _safe_api_error(exc, key=""):
     """Сохраняет диагностику HTTP-ответа, не выводя ключ в журнал Actions."""
     if not isinstance(exc, urllib.error.HTTPError):
-        return str(exc).replace(key, "[скрыт]")
+        detail = str(exc)
+        return detail.replace(key, "[скрыт]") if key else detail
     try:
         raw = exc.read().decode("utf-8", "replace")
         error = json.loads(raw).get("error", {})
@@ -25,22 +26,174 @@ def _safe_api_error(exc, key):
     detail = f"HTTP {exc.code}"
     if status:
         detail += f" {status}"
-    return f"{detail}: {message}".replace(key, "[скрыт]")
+    detail = f"{detail}: {str(message).strip()[:800]}"
+    return detail.replace(key, "[скрыт]") if key else detail
 
 
-def _call(prompt, json_mode=False, tries=3, grounded=False):
+def _clean_source_urls(urls):
+    """Оставляет только прямые публичные HTTP(S)-ссылки без дублей."""
+    cleaned = []
+    seen = set()
+    for value in urls or []:
+        if not isinstance(value, str):
+            continue
+        value = value.strip()
+        parsed = urllib.parse.urlparse(value)
+        host = (parsed.hostname or "").lower()
+        if (parsed.scheme not in ("http", "https") or not host
+                or host == "news.google.com"
+                or host == "vertexaisearch.cloud.google.com"):
+            continue
+        if value not in seen:
+            seen.add(value)
+            cleaned.append(value)
+    return cleaned[:MAX_SOURCE_URLS]
+
+
+def _read_google_news(subject):
+    """Делает ровно один RSS-поиск; при недоступности поиска отклоняет тему."""
+    query = re.sub(r"\[[^]]+\]", " ", str(subject or "")).strip()
+    if not query:
+        raise RuntimeError("Пустая тема: источники не запрошены")
+    url = "https://news.google.com/rss/search?" + urllib.parse.urlencode({
+        "q": query, "hl": "ru", "gl": "RU", "ceid": "RU:ru"})
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "Mozilla/5.0 (compatible; video-factory/1.0)",
+        "Accept": "application/rss+xml, application/xml, text/xml"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            raw = resp.read()
+    except Exception as exc:
+        raise RuntimeError(
+            f"Google News RSS недоступен: {_safe_api_error(exc)}") from None
+    try:
+        root = ET.fromstring(raw)
+    except (ET.ParseError, ValueError) as exc:
+        raise RuntimeError(f"Google News RSS вернул некорректный XML: {exc}") from None
+    items = []
+    for item in root.findall("./channel/item")[:NEWS_CANDIDATES]:
+        title = (item.findtext("title") or "").strip()
+        link = (item.findtext("link") or "").strip()
+        source = (item.findtext("source") or "").strip()
+        if title and link:
+            items.append({"title": title, "link": link, "source": source})
+    if not items:
+        raise RuntimeError("Google News не нашёл источники по теме")
+    return items
+
+
+def _select_relevant_sources(subject, candidates):
+    """Отбирает статьи по заголовкам, не придумывая и не проверяя факты."""
+    listing = [
+        {"index": i, "title": item["title"], "source": item["source"]}
+        for i, item in enumerate(candidates)
+    ]
+    prompt = (
+        f"Тема: «{subject}».\n"
+        "Отбери только статьи, непосредственно относящиеся к этой теме. "
+        "Это отбор ссылок по заголовкам, а не проверка фактов: ничего не "
+        "додумывай и не добавляй новые источники. Для темы-списка отбирай "
+        "материалы хотя бы об одном реально подходящем объекте или обо всём "
+        "списке. Отклоняй общие и посторонние материалы. Ответь строго JSON: "
+        '{"relevant": [индексы подходящих статей]}. Если подходящих нет, '
+        'верни {"relevant": []}.\n'
+        + json.dumps(listing, ensure_ascii=False))
+    data = json.loads(_call(prompt, json_mode=True))
+    indexes = data.get("relevant") if isinstance(data, dict) else None
+    if not isinstance(indexes, list):
+        raise RuntimeError("Gemini вернул некорректный отбор источников")
+    selected = []
+    for index in indexes:
+        if (not isinstance(index, int) or isinstance(index, bool)
+                or not 0 <= index < len(candidates)):
+            continue
+        item = candidates[index]
+        if item not in selected:
+            selected.append(item)
+    if not selected:
+        raise RuntimeError("Google News не дал релевантных источников по теме")
+    return selected
+
+
+def research_sources(subject, log=print):
+    """Находит прямые релевантные URL для одного сценария и всех его проверок."""
+    items = _read_google_news(subject)
+    try:
+        from googlenewsdecoder import gnewsdecoder
+    except ImportError:
+        raise RuntimeError(
+            "Не установлен googlenewsdecoder: прямые источники недоступны") from None
+    try:
+        decoded = gnewsdecoder([item["link"] for item in items], timeout=10)
+    except Exception as exc:
+        raise RuntimeError(
+            "Не удалось раскрыть ссылки Google News: "
+            f"{_safe_api_error(exc)[:500]}") from None
+    if not isinstance(decoded, list) or len(decoded) != len(items):
+        raise RuntimeError("Декодер Google News вернул некорректный ответ")
+    candidates = []
+    used = set()
+    for item, result in zip(items, decoded):
+        if not isinstance(result, dict) or not result.get("success"):
+            continue
+        urls = _clean_source_urls([result.get("decoded_url")])
+        if not urls or urls[0] in used:
+            continue
+        used.add(urls[0])
+        candidates.append({**item, "url": urls[0]})
+    if not candidates:
+        raise RuntimeError("Google News не дал ни одной прямой ссылки на источник")
+    selected = _select_relevant_sources(subject, candidates)
+    urls = _clean_source_urls([item["url"] for item in selected])
+    if not urls:
+        raise RuntimeError("Не осталось прямых релевантных источников")
+    log(f"Источники для проверки фактов: {len(urls)}")
+    return urls
+
+
+def _retrieval_successes(candidate):
+    """Поддерживает REST camelCase и документированную snake_case-форму."""
+    metadata = (candidate.get("urlContextMetadata")
+                or candidate.get("url_context_metadata") or {})
+    if not isinstance(metadata, dict):
+        return []
+    items = metadata.get("urlMetadata") or metadata.get("url_metadata") or []
+    if not isinstance(items, list):
+        return []
+    successes = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        status = (item.get("urlRetrievalStatus")
+                  or item.get("url_retrieval_status"))
+        retrieved = item.get("retrievedUrl") or item.get("retrieved_url")
+        if status == "URL_RETRIEVAL_STATUS_SUCCESS" and retrieved:
+            successes.append(retrieved)
+    return successes
+
+
+def _call(prompt, json_mode=False, tries=3, grounded=False, source_urls=None):
     import time
     key = os.environ.get("GEMINI_KEY")
     if not key:
         raise RuntimeError("Не задан GEMINI_KEY")
-    model = GROUNDED_MODEL if grounded else MODEL
+    model = MODEL
+    if grounded:
+        source_urls = _clean_source_urls(source_urls)
+        if not source_urls:
+            raise RuntimeError("Нет прямых источников для проверки фактов")
+        prompt += (
+            "\n\nПеред ответом прочти эти источники через URL context. Опирайся "
+            "на их содержимое, а не на воспоминания модели. Если источники не "
+            "подтверждают конкретную деталь, не выдумывай её. Прямые URL:\n"
+            + "\n".join(source_urls))
     url = (f"https://generativelanguage.googleapis.com/v1beta/models/"
            f"{model}:generateContent?key={key}")
     cfg = {"responseMimeType": "application/json"} if json_mode else {}
     request = {"contents": [{"parts": [{"text": prompt}]}],
                "generationConfig": cfg}
     if grounded:
-        request["tools"] = [{"google_search": {}}]
+        request["tools"] = [{"url_context": {}}]
     body = json.dumps(request).encode("utf-8")
     last = None
     for i in range(tries):
@@ -50,12 +203,9 @@ def _call(prompt, json_mode=False, tries=3, grounded=False):
             with urllib.request.urlopen(req, timeout=60) as resp:
                 payload = json.loads(resp.read().decode("utf-8"))
             candidate = payload["candidates"][0]
-            if grounded:
-                metadata = candidate.get("groundingMetadata") or {}
-                if not (metadata.get("webSearchQueries")
-                        or metadata.get("groundingChunks")):
-                    raise RuntimeError(
-                        "Gemini ответил без поиска источников Google Search")
+            if grounded and not _retrieval_successes(candidate):
+                raise RuntimeError(
+                    "Gemini ответил без подтверждённого чтения источников URL context")
             return candidate["content"]["parts"][0]["text"]
         except urllib.error.HTTPError as e:
             last = _safe_api_error(e, key)
@@ -153,12 +303,14 @@ def _remove_rejected_sentences(script, issues):
     return " ".join(kept), removed
 
 
-def review_script(subject, script, return_details=False):
+def review_script(subject, script, return_details=False, source_urls=None):
     """Второй, смысловой контроль; не заменяет детерминированные правила."""
+    if source_urls is None:
+        source_urls = research_sources(subject)
     prompt = (
         f"Тема: «{subject}».\nТекст озвучки:\n«{script}»\n"
-        "Проверь достоверность, а не стиль. Используй Google Search и надёжные "
-        "источники для проверки конкретных утверждений. Не считай собственное "
+        "Проверь достоверность, а не стиль. Проверяй конкретные утверждения "
+        "по приложенным прямым источникам через URL context. Не считай собственное "
         "сомнение доказательством ошибки: спорную интерпретацию без надёжного "
         "источника не выноси в блокирующие замечания. Проверь имена, даты, числа, "
         "последовательность событий и причинно-следственные связи. Отметь "
@@ -187,7 +339,8 @@ def review_script(subject, script, return_details=False):
     for _ in range(3):
         try:
             data = _parse_review_json(_call(
-                review_prompt, json_mode=True, grounded=True))
+                review_prompt, json_mode=True, grounded=True,
+                source_urls=source_urls))
             items = [_review_issue(x, script) for x in data["issues"]]
             if return_details:
                 return items
@@ -207,6 +360,7 @@ def review_script(subject, script, return_details=False):
 
 def make_script(subject, style, kind="shorts", log=print):
     """Текст озвучки. shorts ≈ 50-55 сек, long ≈ 2,5-3 мин."""
+    source_urls = research_sources(subject, log=log)
     if kind == "shorts":
         words, seconds, min_words = "110-120 слов", "50-55 секунд", 60
     else:
@@ -222,8 +376,8 @@ def make_script(subject, style, kind="shorts", log=print):
         "обязательно назови главное событие или деталь и заверши текст прямым ответом "
         "на вопрос темы, без обрыва и без нового нераскрытого обещания в финале; "
         "без приветствий и «в этом видео»; без markdown, цифр пиши словами где уместно; "
-        "перед написанием проверь через Google Search каждое конкретное название, "
-        "дату, число и причину события по надёжным источникам; ссылки и сноски в "
+        "перед написанием проверь каждое конкретное название, дату, число и причину "
+        "события по приложенным прямым источникам через URL context; ссылки и сноски в "
         "текст озвучки не включай; не выдумывай факты, числа, цитаты, исследования, "
         "секретные архивы и события; если в теме указано количество объектов, "
         "перечисли ровно столько разных реальных объектов, каждый из которых "
@@ -244,7 +398,9 @@ def make_script(subject, style, kind="shorts", log=print):
         last_error = None
         for attempt in range(2):
             try:
-                return review_script(subject, text, return_details=True), False
+                return review_script(
+                    subject, text, return_details=True,
+                    source_urls=source_urls), False
             except Exception as e:
                 last_error = e
                 if attempt == 0:
@@ -276,7 +432,8 @@ def make_script(subject, style, kind="shorts", log=print):
                     "только достоверные сведения и набери полную длину за счёт других "
                     "проверяемых фактов по теме. Не повторяй отвергнутые утверждения.")
             prompt += "\nОбязательно устрани замечания:\n" + correction
-        text = _call(prompt, grounded=True).strip()
+        text = _call(
+            prompt, grounded=True, source_urls=source_urls).strip()
         for junk in ("```", "**", "##"):
             text = text.replace(junk, "")
         text = text.strip()
