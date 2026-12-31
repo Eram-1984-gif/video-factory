@@ -45,6 +45,52 @@ class ScriptReliabilityTests(unittest.TestCase):
             hits, scene["must_tags"], True, set(), scene=scene)
         self.assertEqual([item[4] for item in candidates], [2])
 
+    def test_short_cleaned_script_requests_fresh_full_length_version(self):
+        safe = "Достоверное предложение о теме. " * 14
+        bad = "Выдуманный факт добавляет лишние слова в проверяемый текст."
+        first = safe + bad
+        complete = "Новый достоверный сценарий. " * 65
+        issue = {"quote": "Выдуманный факт",
+                 "problem": "Недостоверно", "fix": "Удалить"}
+        with patch.object(gemini, "_call", side_effect=[first, complete]) as call, \
+             patch.object(gemini, "review_script",
+                          side_effect=[[issue], []]):
+            result = gemini.make_script("Тема", "Стиль", log=lambda _msg: None)
+        self.assertEqual(result, complete.strip())
+        retry_prompt = call.call_args_list[1].args[0]
+        self.assertIn("Напиши текст заново", retry_prompt)
+        self.assertIn("Выдуманный факт", retry_prompt)
+        self.assertNotIn("Отредактируй только прежний текст", retry_prompt)
+        self.assertNotIn("Не добавляй новые фактические утверждения", retry_prompt)
+
+    def test_fourth_generation_recovers_after_repeated_rejections(self):
+        safe = "Достоверное предложение о теме. " * 14
+        bad = "Выдуманный факт добавляет лишние слова в проверяемый текст."
+        rejected = safe + bad
+        complete = "Новый достоверный сценарий. " * 65
+        issue = {"quote": "Выдуманный факт",
+                 "problem": "Недостоверно", "fix": "Удалить"}
+        with patch.object(gemini, "_call",
+                          side_effect=[rejected, rejected, rejected, complete]) as call, \
+             patch.object(gemini, "review_script",
+                          side_effect=[[issue], [issue], [issue], []]):
+            result = gemini.make_script("Тема", "Стиль", log=lambda _msg: None)
+        self.assertEqual(result, complete.strip())
+        self.assertEqual(call.call_count, 4)
+
+    def test_final_short_answer_reports_length_not_stale_fact_issue(self):
+        safe = "Достоверное предложение о теме. " * 14
+        bad = "Выдуманный факт добавляет лишние слова в проверяемый текст."
+        first = safe + bad
+        issue = {"quote": "Выдуманный факт",
+                 "problem": "Недостоверно", "fix": "Удалить"}
+        with patch.object(gemini, "_call",
+                          side_effect=[first, "мало слов", "снова мало", "три слова"]), \
+             patch.object(gemini, "review_script", return_value=[issue]):
+            with self.assertRaisesRegex(RuntimeError, "достаточной длины") as raised:
+                gemini.make_script("Тема", "Стиль", log=lambda _msg: None)
+        self.assertNotIn("не прошёл проверку фактов", str(raised.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

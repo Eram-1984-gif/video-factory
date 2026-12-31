@@ -135,7 +135,7 @@ class FactReviewRecoveryTests(unittest.TestCase):
              patch.object(gemini, "review_script", return_value=[issue]) as review:
             with self.assertRaisesRegex(RuntimeError, "не прошёл проверку фактов"):
                 gemini.make_script("Тема", "Стиль", log=lambda _msg: None)
-        self.assertEqual(review.call_count, 3)
+        self.assertEqual(review.call_count, 4)
 
     def test_cleaned_script_is_not_returned_when_second_review_rejects_it(self):
         safe_before = "Капибары живут рядом с водой. " * 12
@@ -148,10 +148,10 @@ class FactReviewRecoveryTests(unittest.TestCase):
                            "problem": "Требует проверки", "fix": "Удалить"}
         with patch.object(gemini, "_call", return_value=script), \
              patch.object(gemini, "review_script",
-                          side_effect=[[bad_issue], [remaining_issue]] * 3) as review:
+                          side_effect=[[bad_issue], [remaining_issue]] * 4) as review:
             with self.assertRaisesRegex(RuntimeError, "не прошёл проверку фактов"):
                 gemini.make_script("Капибары", "Стиль", log=lambda _msg: None)
-        self.assertEqual(review.call_count, 6)
+        self.assertEqual(review.call_count, 8)
 
     def test_writer_omits_doubtful_stories_instead_of_repeating_them(self):
         script = "Полный вариант сценария. " * 65
