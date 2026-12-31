@@ -3,6 +3,7 @@
 Временный сбой Microsoft не должен останавливать ежедневный выпуск."""
 import base64
 import os
+import re
 import subprocess
 import time
 
@@ -10,6 +11,33 @@ VOICE = "ru-RU-SvetlanaNeural"
 ALT_VOICES = ["ru-RU-DariyaNeural", "ru-RU-DmitryNeural"]
 GEMINI_TTS_MODEL = os.environ.get("GEMINI_TTS_MODEL") or "gemini-3.8-flash-tts"
 GEMINI_TTS_VOICE = os.environ.get("GEMINI_TTS_VOICE") or "Kore"
+
+
+def spoken_text(text):
+    """Отдельное произношение каталожных имён; экранный текст остаётся точным."""
+    speech = str(text or "")
+    replacements = (
+        (r"\bKOI\b", "кей оу ай"),
+        (r"\bKepler\b", "Кеплер"),
+        (r"\bGliese\b", "Глизе"),
+        (r"\bHD\b", "эйч ди"),
+    )
+    for pattern, replacement in replacements:
+        speech = re.sub(pattern, replacement, speech, flags=re.IGNORECASE)
+    letters = {"b": "бэ", "c": "цэ", "d": "дэ", "f": "эф", "g": "джи"}
+    speech = re.sub(r"\b([bcdfg])\b", lambda m: letters[m.group(1).lower()],
+                    speech, flags=re.IGNORECASE)
+    return speech
+
+
+def _restore_display_subtitles(display_text, speech_text, audio_path, srt_path):
+    """После озвучки возвращает в субтитры исходные KOI/Kepler/Gliese-обозначения."""
+    if display_text == speech_text:
+        return
+    from . import stock_fetch
+
+    duration = stock_fetch.clip_duration(audio_path)
+    _write_approximate_srt(display_text, srt_path, duration)
 
 
 def _edge_synthesize(text, audio_path, srt_path, voice, attempts, log):
@@ -194,15 +222,19 @@ def _gemini_synthesize(text, audio_path, srt_path, attempts, log):
 
 
 def synthesize(text, audio_path, srt_path, voice=VOICE, attempts=3, log=print):
-    """Сначала Edge (точные субтитры), затем Gemini (запасной голос и субтитры)."""
+    """Сначала Edge, затем Gemini; на экране сохраняются исходные обозначения."""
+    display_text = str(text or "")
+    speech_text = spoken_text(display_text)
     try:
-        _edge_synthesize(text, audio_path, srt_path, voice, attempts, log)
+        _edge_synthesize(speech_text, audio_path, srt_path, voice, attempts, log)
+        _restore_display_subtitles(display_text, speech_text, audio_path, srt_path)
         return "edge"
     except Exception as edge_error:
         edge_failure = edge_error
         log(f"TTS: Edge недоступен, переключаюсь на Gemini: {str(edge_failure)[:500]}")
     try:
-        _gemini_synthesize(text, audio_path, srt_path, attempts=4, log=log)
+        _gemini_synthesize(speech_text, audio_path, srt_path, attempts=4, log=log)
+        _restore_display_subtitles(display_text, speech_text, audio_path, srt_path)
         return "gemini"
     except Exception as gemini_error:
         raise RuntimeError(

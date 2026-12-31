@@ -9,6 +9,64 @@ RETRYABLE_HTTP = {408, 425, 429, 500, 502, 503, 504}
 MAX_SOURCE_URLS = 6
 NEWS_CANDIDATES = 8
 
+_LIST_NUMBERS = {
+    "один": 1, "одна": 1, "одно": 1, "два": 2, "две": 2, "три": 3,
+    "четыре": 4, "пять": 5, "шесть": 6, "семь": 7, "восемь": 8,
+    "девять": 9, "десять": 10, "одиннадцать": 11, "двенадцать": 12,
+}
+
+
+def expected_list_count(subject):
+    """Возвращает заявленное темой число объектов, если оно однозначно указано."""
+    text = re.sub(r"\[[^]]+\]", " ", str(subject or "")).lower()
+    words = "|".join(_LIST_NUMBERS)
+    match = re.search(rf"(?<![\w-])(\d{{1,2}}|{words})(?=\s+[a-zа-яё])", text)
+    if not match:
+        return None
+    value = match.group(1)
+    count = int(value) if value.isdigit() else _LIST_NUMBERS[value]
+    return count if 2 <= count <= 12 else None
+
+
+class ScriptText(str):
+    """Обычный текст для TTS плюс проверенная структура для планировщика сцен."""
+
+    def __new__(cls, text, expected_count=None, items=None):
+        value = str.__new__(cls, text)
+        value.expected_count = expected_count
+        value.items = list(items or [])
+        return value
+
+
+def _parse_list_script(raw, expected_count):
+    """JSON сценария списка: число и уникальность объектов проверяются кодом."""
+    try:
+        data = json.loads(raw)
+    except (json.JSONDecodeError, TypeError) as exc:
+        raise ValueError("сценарий списка не является корректным JSON") from exc
+    if not isinstance(data, dict):
+        raise ValueError("сценарий списка должен быть JSON-объектом")
+    script = data.get("script")
+    items = data.get("items")
+    if not isinstance(script, str) or not script.strip():
+        raise ValueError("в сценарии списка нет текста script")
+    if not isinstance(items, list) or len(items) != expected_count:
+        raise ValueError(f"в items должно быть ровно {expected_count} объектов")
+    cleaned = []
+    seen = set()
+    for item in items:
+        if not isinstance(item, str) or not 2 <= len(item.strip()) <= 120:
+            raise ValueError("каждый объект списка должен быть коротким названием")
+        item = item.strip()
+        key = re.sub(r"[^\w]+", "", item, flags=re.UNICODE).casefold()
+        if not key or key in seen:
+            raise ValueError("объекты списка не должны повторяться")
+        if item.casefold() not in script.casefold():
+            raise ValueError(f"название «{item}» из items отсутствует дословно в script")
+        seen.add(key)
+        cleaned.append(item)
+    return script.strip(), cleaned
+
 
 def _safe_api_error(exc, key=""):
     """Сохраняет диагностику HTTP-ответа, не выводя ключ в журнал Actions."""
@@ -223,6 +281,13 @@ def script_fact_issues(subject, script):
     text = str(script or "").lower()
     topic = str(subject or "").lower()
     issues = []
+    upper = str(script or "").upper()
+    compact = re.sub(r"[\s_–—]+", "-", upper)
+    if re.search(r"(?:KOI-?0?4414[.-]0?1|K04414\.01|KOI-?0?414[.-]0?1|K00414\.01)", compact):
+        issues.append("KOI-4414.01 и KOI-414.01 классифицированы NASA Exoplanet Archive как FALSE POSITIVE; включать их в список экзопланет нельзя")
+    if "КОСМОС-ЧЕТЫРЕ-ТЫСЯЧИ" in compact or re.search(
+            r"(?:ГЛИЗЕ|КЕПЛЕР)-[А-ЯЁ-]*(?:СОТ|ТЫСЯЧ|ДЕСЯТ|ЦЕЛ)", compact):
+        issues.append("Каталожные обозначения планет должны остаться латинскими буквами и цифрами, а не превращаться в русские числительные")
     if "экзорцист" in text and re.search(
             r"\b1940\b|девятнадцатом\s+сороковом", text):
         issues.append("История, вдохновившая «Экзорциста», относится к 1949 году, не к 1940-му")
@@ -361,6 +426,7 @@ def review_script(subject, script, return_details=False, source_urls=None):
 def make_script(subject, style, kind="shorts", log=print):
     """Текст озвучки. shorts ≈ 50-55 сек, long ≈ 2,5-3 мин."""
     source_urls = research_sources(subject, log=log)
+    expected_count = expected_list_count(subject)
     if kind == "shorts":
         words, seconds, min_words = "110-120 слов", "50-55 секунд", 60
     else:
@@ -388,11 +454,29 @@ def make_script(subject, style, kind="shorts", log=print):
         "не добавляй неподтверждённые госпитализации, травмы, отказы актёров "
         "и паранормальные происшествия; в историях о производстве фильма различай "
         "место реальных событий, декорации и города съёмок; "
-        "не обещай сенсационный финал, если для него нет достоверного материала; "
-        "только чистый текст озвучки, без пояснений и заголовков.")
+        "не обещай сенсационный финал, если для него нет достоверного материала. "
+        "Каталожные обозначения KOI, Kepler, Gliese, HD и им подобные сохраняй "
+        "точно латинскими буквами и цифрами, включая дефисы, точки и букву объекта; "
+        "не переводи KOI как «космос» и не заменяй обозначения русскими числительными.")
+    if expected_count:
+        base_prompt += (
+            f"\nЭто тема-список ровно из {expected_count} объектов. Верни строго JSON "
+            'без markdown: {"script": "чистый текст озвучки", "items": ["название 1", '
+            '"название 2"]}. В items должно быть ровно '
+            f"{expected_count} разных названий. Каждое название обязано дословно и без "
+            "изменения написания встречаться в script. Каждый объект обязан соответствовать "
+            "всем условиям темы, включая заявленный тип события; нельзя заменять гибель "
+            "актёра травмой, если тема обещает именно погибших. Не добавляй другие поля.")
+    else:
+        base_prompt += "\nТолько чистый текст озвучки, без пояснений и заголовков."
 
     def check(text):
         issues = script_fact_issues(subject, text)
+        missing = [item for item in list_items
+                   if item.casefold() not in text.casefold()]
+        if missing:
+            issues = list(issues) + [
+                "После редактирования из списка потеряны объекты: " + ", ".join(missing)]
         if issues:
             return issues, False
         last_error = None
@@ -409,6 +493,7 @@ def make_script(subject, style, kind="shorts", log=print):
         return [f"Смысловая проверка недоступна: {last_error}"], True
 
     best = ""
+    list_items = []
     last_issues = []
     correction = ""
     previous_text = ""
@@ -432,8 +517,21 @@ def make_script(subject, style, kind="shorts", log=print):
                     "только достоверные сведения и набери полную длину за счёт других "
                     "проверяемых фактов по теме. Не повторяй отвергнутые утверждения.")
             prompt += "\nОбязательно устрани замечания:\n" + correction
-        text = _call(
-            prompt, grounded=True, source_urls=source_urls).strip()
+        raw = _call(
+            prompt, json_mode=bool(expected_count), grounded=True,
+            source_urls=source_urls).strip()
+        if expected_count:
+            try:
+                text, list_items = _parse_list_script(raw, expected_count)
+            except (ValueError, TypeError) as exc:
+                last_issues = [f"Структура списка отклонена: {exc}"]
+                previous_text = ""
+                correction = str(exc)
+                surgical_edit = False
+                log(last_issues[0])
+                continue
+        else:
+            text = raw
         for junk in ("```", "**", "##"):
             text = text.replace(junk, "")
         text = text.strip()
@@ -452,7 +550,7 @@ def make_script(subject, style, kind="shorts", log=print):
             continue
         issues, review_failed = check(text)
         if not issues:
-            return text
+            return ScriptText(text, expected_count, list_items)
         last_issues = [_format_review_issue(x) for x in issues]
         log("Сценарий отклонён проверкой фактов: " + "; ".join(last_issues))
         correction = ("" if review_failed else
@@ -480,7 +578,7 @@ def make_script(subject, style, kind="shorts", log=print):
                 if not cleaned_issues:
                     log(f"Удалено отвергнутых предложений: {len(removed)}; "
                         "очищенный сценарий прошёл повторную проверку")
-                    return cleaned
+                    return ScriptText(cleaned, expected_count, list_items)
                 last_issues = [_format_review_issue(x) for x in cleaned_issues]
                 previous_text = cleaned
                 correction = ("" if cleaned_review_failed else
@@ -489,6 +587,50 @@ def make_script(subject, style, kind="shorts", log=print):
                 # сократит его. Следующая версия создаётся заново и снова проверяется.
                 surgical_edit = False
                 log("Очищенный сценарий снова отклонён: " + "; ".join(last_issues))
+    if kind == "long" and best and not last_issues:
+        # Если цельный ответ четыре раза оказался коротким, не ослабляем порог:
+        # собираем новый сценарий из трёх самостоятельных частей и снова проверяем
+        # весь итоговый текст по тем же источникам.
+        try:
+            parts = []
+            for index in range(3):
+                part_prompt = (
+                    f"{style}\nТема: «{subject}». Напиши часть {index + 1} из 3 "
+                    "нового длинного сценария на русском: 85-100 слов. "
+                    "Первая часть начинает и раскрывает тему, вторая добавляет новые "
+                    "проверяемые факты, третья завершает ответ без обрыва. Не повторяй "
+                    "другие части, не пиши вступление о самом процессе, заголовки и "
+                    "markdown. Сохраняй каталожные обозначения латинскими буквами и "
+                    "цифрами. Проверь факты через URL context по приложенным источникам.")
+                if list_items:
+                    assigned = list_items[index::3]
+                    part_prompt += ("\nВ этой части раскрой только следующие объекты "
+                                    "из уже проверенного списка, сохраняя их названия "
+                                    "дословно: " + json.dumps(assigned, ensure_ascii=False))
+                part = _call(
+                    part_prompt, grounded=True, source_urls=source_urls).strip()
+                if len(part.split()) < 80:
+                    raise RuntimeError(
+                        f"часть {index + 1} содержит только {len(part.split())} слов")
+                parts.append(part)
+            combined = " ".join(parts)
+            if len(combined.split()) < min_words:
+                raise RuntimeError("собранный текст всё ещё слишком короткий")
+            missing = [item for item in list_items
+                       if item.casefold() not in combined.casefold()]
+            if missing:
+                raise RuntimeError("в собранном тексте потеряны объекты: "
+                                   + ", ".join(missing))
+            issues, _review_failed = check(combined)
+            if not issues:
+                log("Длинный сценарий собран из трёх частей и прошёл полную проверку")
+                return ScriptText(combined, expected_count, list_items)
+            raise RuntimeError("собранный текст не прошёл проверку: "
+                               + "; ".join(_format_review_issue(x) for x in issues))
+        except Exception as exc:
+            raise RuntimeError(
+                "Gemini не смог написать сценарий достаточной длины; "
+                f"резервная сборка по частям также отклонена: {exc}") from exc
     if last_issues:
         raise RuntimeError("Сценарий не прошёл проверку фактов: "
                            + "; ".join(last_issues))
@@ -533,6 +675,9 @@ def make_scene_plan(script, audio_seconds, log=print):
     Возвращает список {"text","words","queries","must_tags","duration"}
     или [] при сбое."""
     n = "5-8" if audio_seconds < 90 else "8-12"
+    expected_count = (getattr(script, "expected_count", None)
+                      or expected_list_count(script))
+    expected_items = list(getattr(script, "items", []) or [])
     prompt = (
         "Текст озвучки видео на русском:\n«" + script + "»\n"
         f"Разбей его на {n} сцен по смыслу (каждая сцена — законченная мысль). "
@@ -543,10 +688,20 @@ def make_scene_plan(script, audio_seconds, log=print):
         '"queries": ["2-3 английских поисковых фраз из 1-3 слов '
         'для стокового видео"], '
         '"must_tags": ["1-2 главных английских существительных, обязательных '
-        'в тегах подходящего клипа"]}]\n'
+        'в тегах подходящего клипа"], "item": "точное название объекта списка '
+        'либо пустая строка для вступления и вывода"}]\n'
         "Важно: тексты сцен в сумме покрывают ВЕСЬ исходный текст; "
         "запросы конкретные (глубоководный удильщик — anglerfish, а не sea; "
         "кот играет с ёлкой — cat christmas tree, а не animals).")
+    if expected_count:
+        prompt += (
+            f"\nЭто список из {expected_count} объектов. Каждый объект обязан получить "
+            "отдельную сцену с заполненным item; нельзя объединять несколько объектов "
+            "в одну сцену. Вступление и заключение имеют пустой item. Названия в item "
+            "копируй из текста без изменений.")
+    if expected_items:
+        prompt += ("\nРаспредели по отдельным сценам именно эти проверенные объекты: "
+                   + json.dumps(expected_items, ensure_ascii=False))
     try:
         data = json.loads(_call(prompt, json_mode=True))
         items = data if isinstance(data, list) else data.get("scenes", [])
@@ -564,9 +719,22 @@ def make_scene_plan(script, audio_seconds, log=print):
             w = len(text.split())
             total_words += w
             scenes.append({"text": text, "words": w,
-                           "queries": qs[:3], "must_tags": ts[:2]})
+                           "queries": qs[:3], "must_tags": ts[:2],
+                           "item": str(s.get("item") or "").strip()})
         if len(scenes) < 3 or not total_words:
             return []
+        if expected_count:
+            items = [s["item"] for s in scenes if s["item"]]
+            unique = {re.sub(r"[^\w]+", "", item, flags=re.UNICODE).casefold()
+                      for item in items}
+            expected_unique = {
+                re.sub(r"[^\w]+", "", item, flags=re.UNICODE).casefold()
+                for item in expected_items}
+            if (len(items) != expected_count or len(unique) != expected_count
+                    or (expected_items and unique != expected_unique)):
+                log(f"План сцен отклонён: выделено {len(unique)} объектов вместо "
+                    f"{expected_count} либо изменены их названия")
+                return []
         for s in scenes:
             s["duration"] = max(2.5, audio_seconds * s["words"] / total_words)
         log(f"План сцен: {len(scenes)} сцен")
@@ -574,6 +742,16 @@ def make_scene_plan(script, audio_seconds, log=print):
     except Exception as e:
         log(f"Gemini план сцен не удался: {e}")
         return []
+
+
+def metadata_issues(subject, meta):
+    """Заголовок не должен менять заявленное темой количество объектов."""
+    expected = expected_list_count(subject)
+    title = str((meta or {}).get("title") or "")
+    actual = expected_list_count(title)
+    if expected and actual != expected:
+        return [f"Заголовок меняет количество объектов: тема — {expected}, заголовок — {actual}"]
+    return []
 
 
 def make_metadata(subject, channel_name, style_desc, fallback):
@@ -593,6 +771,8 @@ def make_metadata(subject, channel_name, style_desc, fallback):
     try:
         meta = json.loads(_call(prompt, json_mode=True))
         assert meta.get("title") and meta.get("description")
+        if metadata_issues(subject, meta):
+            return fallback(subject)
         return meta
     except Exception:
         return fallback(subject)
