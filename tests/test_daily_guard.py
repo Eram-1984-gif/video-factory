@@ -12,8 +12,11 @@ from pipeline import gh_release, run_daily
 class DailyReleaseMarkerTests(unittest.TestCase):
     def test_existing_marker_blocks_second_run_before_topic_loading(self):
         with patch.object(run_daily.gh_release, "daily_success_exists", return_value=True), \
+             patch.object(run_daily.gh_release, "daily_pending_exists", return_value=False), \
+             patch.object(run_daily, "recover_missing_long") as recovery, \
              patch.object(run_daily.json, "load") as load:
             run_daily.run("funny")
+        recovery.assert_called_once()
         load.assert_not_called()
 
     def test_pending_marker_blocks_second_run_before_topic_loading(self):

@@ -227,33 +227,34 @@ def make_video(ch, topic, kind, work_dir):
             # не дают права подставлять произвольный кадр в каждую сцену.
             visual = (visual[0], stock_fetch.specific_subject_tags(visual[1][:1]))
 
-    # Проход по сценам: отсутствующий кадр становится текстовой карточкой,
-    # а не повтором другой сцены или случайным общим стоком.
+    # Отсутствующий кадр становится короткой инфографикой, но большая часть
+    # ролика обязана состоять из реальных подходящих клипов или фотографий.
     scene_plan = gemini.make_scene_plan(script, audio_dur, log=log)
-    if scene_plan:
-        used_ids = set()
-        scene_clips = [stock_fetch.fetch_scene_clip(
-            sc, mats_dir, used_ids, aspect=aspect, log=log,
-            required_tags=visual[1] if visual and visual[1] else None)
-            for sc in scene_plan]
-        real = sum(1 for c in scene_clips if c)
-        for i, (clip, sc) in enumerate(zip(scene_clips, scene_plan)):
-            if not clip:
-                scene_clips[i] = stock_fetch.make_scene_card(
-                    sc, mats_dir, aspect=aspect, index=i)
-        log(f"Посценово: {real}/{len(scene_plan)} совпадений, "
-            f"текстовых карточек: {len(scene_plan) - real}")
-        plans = [([c], sc["duration"])
-                 for c, sc in zip(scene_clips, scene_plan)]
-        render.render_scenes(plans, audio, srt, out, aspect=aspect,
-                             audio_duration=audio_dur, log=log)
-        return out
-
-    # Даже сбой планировщика сцен не разрешает случайный визуал.
-    log("План сцен недоступен — использую безопасную текстовую карточку темы")
-    card = stock_fetch.make_scene_card(
-        {"text": topic["subject"]}, mats_dir, aspect=aspect, index=0)
-    render.render_scenes([([card], audio_dur)], audio, srt, out, aspect=aspect,
+    if not scene_plan:
+        raise RuntimeError(
+            "Визуальная проверка не пройдена: план сцен недоступен; "
+            "ролик из одной общей текстовой карточки не создаётся")
+    used_ids = set()
+    scene_clips = [stock_fetch.fetch_scene_clip(
+        sc, mats_dir, used_ids, aspect=aspect, log=log,
+        required_tags=visual[1] if visual and visual[1] else None)
+        for sc in scene_plan]
+    real = sum(1 for c in scene_clips if c)
+    min_real = (len(scene_plan) + 1) // 2
+    if real < min_real:
+        raise RuntimeError(
+            f"Визуальная проверка не пройдена: подходящих материалов {real}/"
+            f"{len(scene_plan)}, минимально необходимо {min_real}; публикация остановлена")
+    for i, (clip, sc) in enumerate(zip(scene_clips, scene_plan)):
+        if not clip:
+            scene_clips[i] = stock_fetch.make_scene_card(
+                sc, mats_dir, aspect=aspect, index=i,
+                total=len(scene_plan), infographic=True)
+    log(f"Посценово: {real}/{len(scene_plan)} совпадений, "
+        f"инфографических карточек: {len(scene_plan) - real}")
+    plans = [([c], sc["duration"])
+             for c, sc in zip(scene_clips, scene_plan)]
+    render.render_scenes(plans, audio, srt, out, aspect=aspect,
                          audio_duration=audio_dur, log=log)
     return out
 
@@ -321,6 +322,33 @@ def publish_extra(path, meta, kind, ch, stamp, topic, log=print):
     return platforms, errors
 
 
+def _publish_version(path, version_meta, kind, ch, stamp, topic, work_dir, log=print):
+    """Публикует одну версию и возвращает только её фактические результаты."""
+    version_meta = dict(version_meta)
+    credits_path = os.path.join(work_dir, f"mats_{kind}", "visual_credits.txt")
+    if os.path.exists(credits_path):
+        with open(credits_path, encoding="utf-8") as f:
+            credits = f.read().strip()
+        if credits:
+            version_meta["description"] = (
+                version_meta.get("description", "")
+                + "\n\nИсточники визуальных материалов:\n" + credits[:3000])
+    urls, errors = {}, {}
+    video_id = None
+    try:
+        video_id = youtube.upload(
+            path, version_meta, ch["token_env"], ch["category_id"],
+            extra_tags=ch["fallback_tags"], log=log)
+        urls[kind] = f"https://youtu.be/{video_id}"
+    except Exception as e:
+        errors[f"youtube_{kind}"] = str(e)[:700]
+        log(f"YouTube ({kind}): {e}. Продолжаю остальные публикации")
+    platforms, failed = publish_extra(
+        path, version_meta, kind, ch, stamp, topic, log=log)
+    errors.update(failed)
+    return video_id, urls, platforms, errors
+
+
 def is_stale_scheduled_run(now=None, event_name=None):
     """Запоздавший schedule после полуночи МСК не должен занимать новый день."""
     event = os.environ.get("GITHUB_EVENT_NAME") if event_name is None else event_name
@@ -328,6 +356,69 @@ def is_stale_scheduled_run(now=None, event_name=None):
         return False
     current = now or datetime.datetime.now(datetime.timezone.utc)
     return current.astimezone(MSK).date() != current.date()
+
+
+def recover_missing_long(channel, day, no_long=False):
+    """Восстанавливает только отсутствующий long; Shorts повторно не публикуется."""
+    ch = CHANNELS[channel]
+    if no_long or not ch.get("long"):
+        return False
+    marker = gh_release.read_daily_marker(channel, day, "success")
+    if not marker:
+        log(f"{channel}: исходный маркер за {day} не прочитан; восстановление остановлено")
+        return False
+    errors = marker.get("errors") or {}
+    platforms = marker.get("platforms") or {}
+    urls = marker.get("urls") or {}
+    if "long" not in errors or platforms.get("github_long") or urls.get("long"):
+        log(f"{channel}: отсутствующей длинной версии для восстановления нет; "
+            "Shorts повторно не создаётся")
+        return False
+    topic_id = marker.get("topic_id")
+    if (marker.get("channel") != channel or marker.get("day") != day
+            or not isinstance(topic_id, str) or not topic_id):
+        raise RuntimeError("Исходный partial-маркер имеет неверную идентичность выпуска")
+    if gh_release.long_recovery_exists(channel, day, "pending"):
+        log(f"{channel}: восстановление long за {day} уже осталось в pending; "
+            "повтор остановлен до сверки площадок")
+        return False
+    if gh_release.long_recovery_exists(channel, day, "success"):
+        log(f"{channel}: восстановление long за {day} уже выполнялось; "
+            "повторная публикация пропущена")
+        return False
+    with open(ch["topics"], encoding="utf-8") as f:
+        data = json.load(f)
+    topic = next((item for item in data.get("topics", [])
+                  if item.get("id") == topic_id), None)
+    if not topic:
+        raise RuntimeError(f"Тема {topic_id} из partial-маркера не найдена в банке тем")
+    log(f"{channel}: режим long_only — восстанавливаю только длинную версию "
+        f"темы {topic_id}; Shorts и его площадки не затрагиваются")
+    stamp = f"{datetime.datetime.now():%Y%m%d_%H%M}_long_recovery"
+    work_dir = os.path.join(ROOT, "output", f"{stamp}_{topic_id}")
+    os.makedirs(work_dir, exist_ok=True)
+    meta = gemini.make_metadata(topic["subject"], ch["name"], ch["style_desc"],
+                                ch["fallback_meta"])
+    meta["hashtags"] = " ".join(
+        h for h in meta.get("hashtags", "").split() if h.lower() != "#shorts")
+    write_json_atomic(os.path.join(work_dir, "metadata.json"),
+                      {"meta": meta, "scope": "long_only", "source_marker": marker})
+    full = make_video(ch, topic, "long", work_dir)
+    # Повторная проверка после долгой генерации уменьшает риск параллельного дубля.
+    if (gh_release.long_recovery_exists(channel, day, "pending")
+            or gh_release.long_recovery_exists(channel, day, "success")):
+        log(f"{channel}: параллельное восстановление уже отметило результат; "
+            "новый long не публикуется")
+        return False
+    gh_release.mark_long_recovery_pending(channel, day, topic_id, log=log)
+    _video_id, new_urls, new_platforms, new_errors = _publish_version(
+        full, meta, "long", ch, stamp, topic, work_dir, log=log)
+    gh_release.mark_long_recovery_success(
+        channel, day, topic_id, new_urls,
+        platforms=new_platforms, errors=new_errors, log=log)
+    gh_release.clear_long_recovery_pending(channel, day, log=log)
+    log(f"{channel}: восстановление long_only завершено; исходный маркер сохранён")
+    return True
 
 
 def run(channel, dry=False, test=False, no_long=False, force=False):
@@ -341,7 +432,13 @@ def run(channel, dry=False, test=False, no_long=False, force=False):
         # Release — общий независимый реестр для ручного и scheduled-запуска.
         # Если API архива недоступен, лучше остановиться, чем опубликовать дубль.
         if gh_release.daily_success_exists(channel, day):
-            log(f"{channel}: выпуск за {day} уже опубликован, повтор пропущен")
+            if gh_release.daily_pending_exists(channel, day):
+                log(f"{channel}: одновременно есть success и pending за {day}; "
+                    "восстановление и повтор остановлены до сверки")
+                return
+            log(f"{channel}: выпуск за {day} уже отмечен; новый Shorts не создаётся, "
+                "проверяю только необходимость восстановления long")
+            recover_missing_long(channel, day, no_long=no_long)
             return
         if gh_release.daily_pending_exists(channel, day):
             log(f"{channel}: выпуск за {day} остался в pending после прошлого запуска; "
@@ -388,26 +485,9 @@ def run(channel, dry=False, test=False, no_long=False, force=False):
 
     def publish_version(path, version_meta, kind):
         """YouTube и остальные площадки изолированы друг от друга."""
-        version_meta = dict(version_meta)
-        credits_path = os.path.join(work_dir, f"mats_{kind}", "visual_credits.txt")
-        if os.path.exists(credits_path):
-            with open(credits_path, encoding="utf-8") as f:
-                credits = f.read().strip()
-            if credits:
-                version_meta["description"] = (
-                    version_meta.get("description", "")
-                    + "\n\nИсточники визуальных материалов:\n" + credits[:3000])
-        video_id = None
-        try:
-            video_id = youtube.upload(
-                path, version_meta, ch["token_env"], ch["category_id"],
-                extra_tags=ch["fallback_tags"], log=log)
-            urls[kind] = f"https://youtu.be/{video_id}"
-        except Exception as e:
-            errors[f"youtube_{kind}"] = str(e)[:700]
-            log(f"YouTube ({kind}): {e}. Продолжаю остальные публикации")
-        published, failed = publish_extra(
-            path, version_meta, kind, ch, stamp, topic, log=log)
+        video_id, version_urls, published, failed = _publish_version(
+            path, version_meta, kind, ch, stamp, topic, work_dir, log=log)
+        urls.update(version_urls)
         platforms.update(published)
         errors.update(failed)
         return video_id
