@@ -24,6 +24,13 @@ def _scene(subject="Выдры"):
 
 
 class VisualSubjectGuardTests(unittest.TestCase):
+    def setUp(self):
+        patcher = patch.object(
+            gemini, "research_sources",
+            return_value=["https://example.com/verified-article"])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_otter_requirement_rejects_cat_even_when_scene_tags_match(self):
         hits = [_hit(1, "cat, paws, animal"),
                 _hit(2, "otter, paws, animal"),

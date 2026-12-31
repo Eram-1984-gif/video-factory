@@ -7,7 +7,29 @@ from unittest.mock import patch
 from pipeline import gemini
 
 
+def _response(payload):
+    raw = payload if isinstance(payload, bytes) else json.dumps(payload).encode("utf-8")
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self):
+            return raw
+
+    return Response()
+
+
 class FactReviewRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.sources = ["https://example.com/verified-article"]
+        patcher = patch.object(gemini, "research_sources", return_value=self.sources)
+        self.research = patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_review_reads_json_before_accidental_trailing_text(self):
         payload = '{"issues": []}\nДополнительный текст после JSON'
         with patch.object(gemini, "_call", return_value=payload) as call:
@@ -157,10 +179,13 @@ class FactReviewRecoveryTests(unittest.TestCase):
                 gemini.make_script("Капибары", "Стиль", log=lambda _msg: None)
         self.assertEqual(review.call_count, 8)
 
-    def test_grounded_call_enables_search_and_requires_grounding_metadata(self):
+    def test_grounded_call_enables_url_context_and_requires_retrieval_metadata(self):
         payload = {"candidates": [{
             "content": {"parts": [{"text": "Проверенный текст"}]},
-            "groundingMetadata": {"webSearchQueries": ["реальный факт"]},
+            "urlContextMetadata": {"urlMetadata": [{
+                "retrievedUrl": self.sources[0],
+                "urlRetrievalStatus": "URL_RETRIEVAL_STATUS_SUCCESS",
+            }]},
         }]}
 
         class Response:
@@ -176,12 +201,16 @@ class FactReviewRecoveryTests(unittest.TestCase):
         with patch.dict(gemini.os.environ, {"GEMINI_KEY": "test-key"}), \
              patch.object(gemini.urllib.request, "urlopen",
                           return_value=Response()) as urlopen:
-            result = gemini._call("Проверь факт", grounded=True)
+            result = gemini._call(
+                "Проверь факт", grounded=True, source_urls=self.sources)
         self.assertEqual(result, "Проверенный текст")
         request = urlopen.call_args.args[0]
         body = json.loads(request.data.decode("utf-8"))
-        self.assertEqual(body["tools"], [{"google_search": {}}])
-        self.assertIn("/models/gemini-2.5-flash-lite:generateContent",
+        self.assertEqual(body["tools"], [{"url_context": {}}])
+        prompt = body["contents"][0]["parts"][0]["text"]
+        self.assertIn(self.sources[0], prompt)
+        self.assertNotIn("news.google.com", prompt)
+        self.assertIn("/models/gemini-flash-lite-latest:generateContent",
                       request.full_url)
 
     def test_regular_call_keeps_default_model(self):
@@ -221,7 +250,8 @@ class FactReviewRecoveryTests(unittest.TestCase):
                           side_effect=error) as urlopen, \
              patch("time.sleep") as sleep:
             with self.assertRaises(RuntimeError) as raised:
-                gemini._call("Проверь факт", grounded=True)
+                gemini._call(
+                    "Проверь факт", grounded=True, source_urls=self.sources)
         self.assertEqual(urlopen.call_count, 1)
         sleep.assert_not_called()
         detail = str(raised.exception)
@@ -229,10 +259,13 @@ class FactReviewRecoveryTests(unittest.TestCase):
         self.assertIn("Grounding requires billing", detail)
         self.assertNotIn("test-key", detail)
 
-    def test_http_503_is_retried_with_same_grounded_model(self):
+    def test_http_503_is_retried_with_same_url_context_model(self):
         payload = {"candidates": [{
             "content": {"parts": [{"text": "Проверенный текст"}]},
-            "groundingMetadata": {"webSearchQueries": ["реальный факт"]},
+            "urlContextMetadata": {"urlMetadata": [{
+                "retrievedUrl": self.sources[0],
+                "urlRetrievalStatus": "URL_RETRIEVAL_STATUS_SUCCESS",
+            }]},
         }]}
         error = urllib.error.HTTPError(
             "https://generativelanguage.googleapis.com", 503, "Unavailable", {},
@@ -252,14 +285,15 @@ class FactReviewRecoveryTests(unittest.TestCase):
              patch.object(gemini.urllib.request, "urlopen",
                           side_effect=[error, Response()]) as urlopen, \
              patch("time.sleep", return_value=None):
-            result = gemini._call("Проверь факт", grounded=True)
+            result = gemini._call(
+                "Проверь факт", grounded=True, source_urls=self.sources)
         self.assertEqual(result, "Проверенный текст")
         self.assertEqual(urlopen.call_count, 2)
         for call in urlopen.call_args_list:
-            self.assertIn("/models/gemini-2.5-flash-lite:generateContent",
+            self.assertIn("/models/gemini-flash-lite-latest:generateContent",
                           call.args[0].full_url)
 
-    def test_grounded_call_does_not_accept_answer_without_search(self):
+    def test_grounded_call_does_not_accept_answer_without_successful_retrieval(self):
         payload = {"candidates": [{
             "content": {"parts": [{"text": "Ответ из памяти модели"}]},
         }]}
@@ -278,8 +312,10 @@ class FactReviewRecoveryTests(unittest.TestCase):
              patch.object(gemini.urllib.request, "urlopen",
                           return_value=Response()), \
              patch("time.sleep", return_value=None):
-            with self.assertRaisesRegex(RuntimeError, "без поиска источников"):
-                gemini._call("Проверь факт", tries=1, grounded=True)
+            with self.assertRaisesRegex(RuntimeError, "без подтверждённого чтения"):
+                gemini._call(
+                    "Проверь факт", tries=1, grounded=True,
+                    source_urls=self.sources)
 
     def test_transient_review_failure_rechecks_same_script(self):
         script = "Полный вариант сценария. " * 65
@@ -302,9 +338,179 @@ class FactReviewRecoveryTests(unittest.TestCase):
         self.assertIn("декорации и города съёмок", prompt)
         self.assertIn("заверши текст прямым ответом", prompt)
         self.assertIn("не повторяй обещание интриги", prompt)
-        self.assertIn("Google Search", prompt)
+        self.assertIn("URL context", prompt)
+        self.assertNotIn("Google Search", prompt)
         self.assertIn("ровно столько разных реальных объектов", prompt)
         self.assertTrue(call.call_args_list[0].kwargs.get("grounded"))
+        self.assertEqual(call.call_args_list[0].kwargs.get("source_urls"),
+                         self.sources)
+
+    def test_grounded_call_without_direct_sources_is_blocked_before_api(self):
+        with patch.dict(gemini.os.environ, {"GEMINI_KEY": "test-key"}), \
+             patch.object(gemini.urllib.request, "urlopen") as urlopen:
+            with self.assertRaisesRegex(RuntimeError, "Нет прямых источников"):
+                gemini._call("Проверь факт", grounded=True, source_urls=[
+                    "https://news.google.com/rss/articles/redirect"])
+        urlopen.assert_not_called()
+
+    def test_grounded_call_accepts_snake_case_retrieval_metadata(self):
+        payload = {"candidates": [{
+            "content": {"parts": [{"text": "Проверенный текст"}]},
+            "url_context_metadata": {"url_metadata": [{
+                "retrieved_url": self.sources[0],
+                "url_retrieval_status": "URL_RETRIEVAL_STATUS_SUCCESS",
+            }]},
+        }]}
+        with patch.dict(gemini.os.environ, {"GEMINI_KEY": "test-key"}), \
+             patch.object(gemini.urllib.request, "urlopen",
+                          return_value=_response(payload)):
+            result = gemini._call(
+                "Проверь факт", grounded=True, source_urls=self.sources)
+        self.assertEqual(result, "Проверенный текст")
+
+    def test_grounded_call_rejects_failed_url_retrieval(self):
+        payload = {"candidates": [{
+            "content": {"parts": [{"text": "Непроверенный ответ"}]},
+            "urlContextMetadata": {"urlMetadata": [{
+                "retrievedUrl": self.sources[0],
+                "urlRetrievalStatus": "URL_RETRIEVAL_STATUS_ERROR",
+            }]},
+        }]}
+        with patch.dict(gemini.os.environ, {"GEMINI_KEY": "test-key"}), \
+             patch.object(gemini.urllib.request, "urlopen",
+                          return_value=_response(payload)), \
+             patch("time.sleep", return_value=None):
+            with self.assertRaisesRegex(RuntimeError, "без подтверждённого чтения"):
+                gemini._call(
+                    "Проверь факт", tries=1, grounded=True,
+                    source_urls=self.sources)
+
+    def test_http_404_is_not_retried(self):
+        error = urllib.error.HTTPError(
+            "https://generativelanguage.googleapis.com/?key=test-key",
+            404, "Not Found", {},
+            io.BytesIO(b'{"error":{"status":"NOT_FOUND","message":"missing"}}'))
+        with patch.dict(gemini.os.environ, {"GEMINI_KEY": "test-key"}), \
+             patch.object(gemini.urllib.request, "urlopen",
+                          side_effect=error) as urlopen, \
+             patch("time.sleep") as sleep:
+            with self.assertRaisesRegex(RuntimeError, "HTTP 404 NOT_FOUND"):
+                gemini._call(
+                    "Проверь факт", grounded=True, source_urls=self.sources)
+        self.assertEqual(urlopen.call_count, 1)
+        sleep.assert_not_called()
+
+    def test_http_429_is_retried(self):
+        payload = {"candidates": [{
+            "content": {"parts": [{"text": "Проверенный текст"}]},
+            "urlContextMetadata": {"urlMetadata": [{
+                "retrievedUrl": self.sources[0],
+                "urlRetrievalStatus": "URL_RETRIEVAL_STATUS_SUCCESS",
+            }]},
+        }]}
+        error = urllib.error.HTTPError(
+            "https://generativelanguage.googleapis.com", 429, "Too Many Requests", {},
+            io.BytesIO(b'{"error":{"status":"RESOURCE_EXHAUSTED","message":"busy"}}'))
+        with patch.dict(gemini.os.environ, {"GEMINI_KEY": "test-key"}), \
+             patch.object(gemini.urllib.request, "urlopen",
+                          side_effect=[error, _response(payload)]) as urlopen, \
+             patch("time.sleep", return_value=None):
+            result = gemini._call(
+                "Проверь факт", grounded=True, source_urls=self.sources)
+        self.assertEqual(result, "Проверенный текст")
+        self.assertEqual(urlopen.call_count, 2)
+
+    def test_regular_call_has_no_url_context_tool(self):
+        payload = {"candidates": [{
+            "content": {"parts": [{"text": "Обычный ответ"}]}}]}
+        with patch.dict(gemini.os.environ, {"GEMINI_KEY": "test-key"}), \
+             patch.object(gemini.urllib.request, "urlopen",
+                          return_value=_response(payload)) as urlopen:
+            gemini._call("Обычный запрос")
+        body = json.loads(urlopen.call_args.args[0].data.decode("utf-8"))
+        self.assertNotIn("tools", body)
+
+    def test_writer_and_reviewer_reuse_one_research_result(self):
+        script = "Полный вариант сценария. " * 65
+        with patch.object(
+                gemini, "_call",
+                side_effect=[script, '{"issues": []}']) as call:
+            result = gemini.make_script("Тема", "Стиль", log=lambda _msg: None)
+        self.assertEqual(result, script.strip())
+        self.assertEqual(self.research.call_count, 1)
+        self.assertEqual(call.call_count, 2)
+        for item in call.call_args_list:
+            self.assertEqual(item.kwargs.get("source_urls"), self.sources)
+
+    def test_source_research_failure_blocks_writer(self):
+        with patch.object(gemini, "research_sources",
+                          side_effect=RuntimeError("Google News HTTP 429")), \
+             patch.object(gemini, "_call") as call:
+            with self.assertRaisesRegex(RuntimeError, "Google News HTTP 429"):
+                gemini.make_script("Тема", "Стиль", log=lambda _msg: None)
+        call.assert_not_called()
+
+
+class SourceResearchTests(unittest.TestCase):
+    def test_google_news_429_fails_closed_with_one_request(self):
+        error = urllib.error.HTTPError(
+            "https://news.google.com/rss/search", 429, "Too Many Requests", {},
+            io.BytesIO(b'{"error":{"status":"RESOURCE_EXHAUSTED","message":"busy"}}'))
+        with patch.object(gemini.urllib.request, "urlopen",
+                          side_effect=error) as urlopen:
+            with self.assertRaisesRegex(RuntimeError, "Google News RSS.*HTTP 429"):
+                gemini.research_sources("Тема", log=lambda _msg: None)
+        self.assertEqual(urlopen.call_count, 1)
+
+    def test_empty_google_news_feed_is_rejected(self):
+        feed = b'<?xml version="1.0"?><rss><channel></channel></rss>'
+        with patch.object(gemini.urllib.request, "urlopen",
+                          return_value=_response(feed)):
+            with self.assertRaisesRegex(RuntimeError, "не нашёл источники"):
+                gemini.research_sources("Тема", log=lambda _msg: None)
+
+    def test_irrelevant_sources_are_rejected(self):
+        items = [{"title": "Посторонняя новость", "source": "Example",
+                  "link": "https://news.google.com/rss/articles/one"}]
+        decoded = [{"success": True,
+                    "decoded_url": "https://example.com/unrelated"}]
+        with patch.object(gemini, "_read_google_news", return_value=items), \
+             patch("googlenewsdecoder.gnewsdecoder", return_value=decoded), \
+             patch.object(gemini, "_call", return_value='{"relevant": []}'):
+            with self.assertRaisesRegex(RuntimeError, "релевантных источников"):
+                gemini.research_sources("Тема", log=lambda _msg: None)
+
+    def test_research_returns_only_selected_direct_urls(self):
+        items = [
+            {"title": "Нужная статья", "source": "NASA",
+             "link": "https://news.google.com/rss/articles/one"},
+            {"title": "Другая статья", "source": "Example",
+             "link": "https://news.google.com/rss/articles/two"},
+        ]
+        decoded = [
+            {"success": True, "decoded_url": "https://www.nasa.gov/article"},
+            {"success": True, "decoded_url": "https://example.com/other"},
+        ]
+        with patch.object(gemini, "_read_google_news", return_value=items), \
+             patch("googlenewsdecoder.gnewsdecoder",
+                   return_value=decoded) as decoder, \
+             patch.object(gemini, "_call",
+                          return_value='{"relevant": [0]}') as select:
+            urls = gemini.research_sources("Космос", log=lambda _msg: None)
+        self.assertEqual(urls, ["https://www.nasa.gov/article"])
+        self.assertEqual(decoder.call_count, 1)
+        self.assertFalse(select.call_args.kwargs.get("grounded", False))
+
+    def test_failed_decoding_is_not_replaced_by_google_news_redirects(self):
+        items = [{"title": "Статья", "source": "Example",
+                  "link": "https://news.google.com/rss/articles/one"}]
+        with patch.object(gemini, "_read_google_news", return_value=items), \
+             patch("googlenewsdecoder.gnewsdecoder",
+                   return_value=[{"success": False, "message": "blocked"}]), \
+             patch.object(gemini, "_call") as call:
+            with self.assertRaisesRegex(RuntimeError, "ни одной прямой ссылки"):
+                gemini.research_sources("Тема", log=lambda _msg: None)
+        call.assert_not_called()
 
 
 if __name__ == "__main__":
