@@ -1,9 +1,31 @@
 # -*- coding: utf-8 -*-
 """Сценарий и SEO-метаданные через Gemini REST API.
 Ключ из переменной окружения GEMINI_KEY."""
-import json, os, re, urllib.request
+import json, os, re, urllib.error, urllib.request
 
 MODEL = "gemini-flash-lite-latest"
+# У Gemini 3 поиск доступен только на платном тарифе. Стабильная 2.5 Flash-Lite
+# поддерживает тот же generateContent + google_search и имеет бесплатную квоту.
+GROUNDED_MODEL = "gemini-2.5-flash-lite"
+RETRYABLE_HTTP = {408, 425, 429, 500, 502, 503, 504}
+
+
+def _safe_api_error(exc, key):
+    """Сохраняет диагностику HTTP-ответа, не выводя ключ в журнал Actions."""
+    if not isinstance(exc, urllib.error.HTTPError):
+        return str(exc).replace(key, "[скрыт]")
+    try:
+        raw = exc.read().decode("utf-8", "replace")
+        error = json.loads(raw).get("error", {})
+        message = error.get("message") or raw
+        status = error.get("status") or ""
+    except Exception:
+        message = str(exc)
+        status = ""
+    detail = f"HTTP {exc.code}"
+    if status:
+        detail += f" {status}"
+    return f"{detail}: {message}".replace(key, "[скрыт]")
 
 
 def _call(prompt, json_mode=False, tries=3, grounded=False):
@@ -11,8 +33,9 @@ def _call(prompt, json_mode=False, tries=3, grounded=False):
     key = os.environ.get("GEMINI_KEY")
     if not key:
         raise RuntimeError("Не задан GEMINI_KEY")
+    model = GROUNDED_MODEL if grounded else MODEL
     url = (f"https://generativelanguage.googleapis.com/v1beta/models/"
-           f"{MODEL}:generateContent?key={key}")
+           f"{model}:generateContent?key={key}")
     cfg = {"responseMimeType": "application/json"} if json_mode else {}
     request = {"contents": [{"parts": [{"text": prompt}]}],
                "generationConfig": cfg}
@@ -34,10 +57,15 @@ def _call(prompt, json_mode=False, tries=3, grounded=False):
                     raise RuntimeError(
                         "Gemini ответил без поиска источников Google Search")
             return candidate["content"]["parts"][0]["text"]
+        except urllib.error.HTTPError as e:
+            last = _safe_api_error(e, key)
+            if e.code not in RETRYABLE_HTTP:
+                break
         except Exception as e:
-            last = e
+            last = _safe_api_error(e, key)
+        if i + 1 < tries:
             time.sleep(10)
-    raise RuntimeError(f"Gemini недоступен: {last}")
+    raise RuntimeError(f"Gemini недоступен ({model}): {last}")
 
 
 def script_fact_issues(subject, script):

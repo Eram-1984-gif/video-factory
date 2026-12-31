@@ -1,5 +1,7 @@
+import io
 import json
 import unittest
+import urllib.error
 from unittest.mock import patch
 
 from pipeline import gemini
@@ -152,7 +154,7 @@ class FactReviewRecoveryTests(unittest.TestCase):
              patch.object(gemini, "review_script",
                           side_effect=[[bad_issue], [remaining_issue]] * 4) as review:
             with self.assertRaisesRegex(RuntimeError, "не прошёл проверку фактов"):
-                gemini.make_script("Капибары", "Стиль", log=lambda _msg: None)
+                gemini.make_script("Тема", "Стиль", log=lambda _msg: None)
         self.assertEqual(review.call_count, 8)
 
     def test_grounded_call_enables_search_and_requires_grounding_metadata(self):
@@ -179,6 +181,83 @@ class FactReviewRecoveryTests(unittest.TestCase):
         request = urlopen.call_args.args[0]
         body = json.loads(request.data.decode("utf-8"))
         self.assertEqual(body["tools"], [{"google_search": {}}])
+        self.assertIn("/models/gemini-2.5-flash-lite:generateContent",
+                      request.full_url)
+
+    def test_regular_call_keeps_default_model(self):
+        payload = {"candidates": [{
+            "content": {"parts": [{"text": "Обычный ответ"}]},
+        }]}
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self):
+                return json.dumps(payload).encode("utf-8")
+
+        with patch.dict(gemini.os.environ, {"GEMINI_KEY": "test-key"}), \
+             patch.object(gemini.urllib.request, "urlopen",
+                          return_value=Response()) as urlopen:
+            result = gemini._call("Обычный запрос", json_mode=True)
+        self.assertEqual(result, "Обычный ответ")
+        request = urlopen.call_args.args[0]
+        self.assertIn("/models/gemini-flash-lite-latest:generateContent",
+                      request.full_url)
+
+    def test_permanent_http_error_is_not_retried_and_hides_key(self):
+        payload = {"error": {
+            "status": "FAILED_PRECONDITION",
+            "message": "Grounding requires billing; key=test-key",
+        }}
+        error = urllib.error.HTTPError(
+            "https://generativelanguage.googleapis.com/?key=test-key",
+            400, "Bad Request", {}, io.BytesIO(json.dumps(payload).encode("utf-8")))
+        with patch.dict(gemini.os.environ, {"GEMINI_KEY": "test-key"}), \
+             patch.object(gemini.urllib.request, "urlopen",
+                          side_effect=error) as urlopen, \
+             patch("time.sleep") as sleep:
+            with self.assertRaises(RuntimeError) as raised:
+                gemini._call("Проверь факт", grounded=True)
+        self.assertEqual(urlopen.call_count, 1)
+        sleep.assert_not_called()
+        detail = str(raised.exception)
+        self.assertIn("HTTP 400 FAILED_PRECONDITION", detail)
+        self.assertIn("Grounding requires billing", detail)
+        self.assertNotIn("test-key", detail)
+
+    def test_http_503_is_retried_with_same_grounded_model(self):
+        payload = {"candidates": [{
+            "content": {"parts": [{"text": "Проверенный текст"}]},
+            "groundingMetadata": {"webSearchQueries": ["реальный факт"]},
+        }]}
+        error = urllib.error.HTTPError(
+            "https://generativelanguage.googleapis.com", 503, "Unavailable", {},
+            io.BytesIO(b'{"error":{"status":"UNAVAILABLE","message":"busy"}}'))
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self):
+                return json.dumps(payload).encode("utf-8")
+
+        with patch.dict(gemini.os.environ, {"GEMINI_KEY": "test-key"}), \
+             patch.object(gemini.urllib.request, "urlopen",
+                          side_effect=[error, Response()]) as urlopen, \
+             patch("time.sleep", return_value=None):
+            result = gemini._call("Проверь факт", grounded=True)
+        self.assertEqual(result, "Проверенный текст")
+        self.assertEqual(urlopen.call_count, 2)
+        for call in urlopen.call_args_list:
+            self.assertIn("/models/gemini-2.5-flash-lite:generateContent",
+                          call.args[0].full_url)
 
     def test_grounded_call_does_not_accept_answer_without_search(self):
         payload = {"candidates": [{
