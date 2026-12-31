@@ -6,7 +6,7 @@ import json, os, re, urllib.request
 MODEL = "gemini-flash-lite-latest"
 
 
-def _call(prompt, json_mode=False, tries=3):
+def _call(prompt, json_mode=False, tries=3, grounded=False):
     import time
     key = os.environ.get("GEMINI_KEY")
     if not key:
@@ -14,8 +14,11 @@ def _call(prompt, json_mode=False, tries=3):
     url = (f"https://generativelanguage.googleapis.com/v1beta/models/"
            f"{MODEL}:generateContent?key={key}")
     cfg = {"responseMimeType": "application/json"} if json_mode else {}
-    body = json.dumps({"contents": [{"parts": [{"text": prompt}]}],
-                       "generationConfig": cfg}).encode("utf-8")
+    request = {"contents": [{"parts": [{"text": prompt}]}],
+               "generationConfig": cfg}
+    if grounded:
+        request["tools"] = [{"google_search": {}}]
+    body = json.dumps(request).encode("utf-8")
     last = None
     for i in range(tries):
         try:
@@ -23,7 +26,14 @@ def _call(prompt, json_mode=False, tries=3):
                                          headers={"Content-Type": "application/json"})
             with urllib.request.urlopen(req, timeout=60) as resp:
                 payload = json.loads(resp.read().decode("utf-8"))
-            return payload["candidates"][0]["content"]["parts"][0]["text"]
+            candidate = payload["candidates"][0]
+            if grounded:
+                metadata = candidate.get("groundingMetadata") or {}
+                if not (metadata.get("webSearchQueries")
+                        or metadata.get("groundingChunks")):
+                    raise RuntimeError(
+                        "Gemini ответил без поиска источников Google Search")
+            return candidate["content"]["parts"][0]["text"]
         except Exception as e:
             last = e
             time.sleep(10)
@@ -119,7 +129,10 @@ def review_script(subject, script, return_details=False):
     """Второй, смысловой контроль; не заменяет детерминированные правила."""
     prompt = (
         f"Тема: «{subject}».\nТекст озвучки:\n«{script}»\n"
-        "Проверь достоверность, а не стиль. Проверь имена, даты, числа, "
+        "Проверь достоверность, а не стиль. Используй Google Search и надёжные "
+        "источники для проверки конкретных утверждений. Не считай собственное "
+        "сомнение доказательством ошибки: спорную интерпретацию без надёжного "
+        "источника не выноси в блокирующие замечания. Проверь имена, даты, числа, "
         "последовательность событий и причинно-следственные связи. Отметь "
         "выдуманные события, цитаты, исследования, секретные архивы и "
         "паранормальные утверждения, поданные как доказанный факт. Спорные "
@@ -145,7 +158,8 @@ def review_script(subject, script, return_details=False):
     review_prompt = prompt
     for _ in range(3):
         try:
-            data = _parse_review_json(_call(review_prompt, json_mode=True))
+            data = _parse_review_json(_call(
+                review_prompt, json_mode=True, grounded=True))
             items = [_review_issue(x, script) for x in data["issues"]]
             if return_details:
                 return items
@@ -180,7 +194,13 @@ def make_script(subject, style, kind="shorts", log=print):
         "обязательно назови главное событие или деталь и заверши текст прямым ответом "
         "на вопрос темы, без обрыва и без нового нераскрытого обещания в финале; "
         "без приветствий и «в этом видео»; без markdown, цифр пиши словами где уместно; "
-        "не выдумывай факты, числа, цитаты, исследования, секретные архивы и события; "
+        "перед написанием проверь через Google Search каждое конкретное название, "
+        "дату, число и причину события по надёжным источникам; ссылки и сноски в "
+        "текст озвучки не включай; не выдумывай факты, числа, цитаты, исследования, "
+        "секретные архивы и события; если в теме указано количество объектов, "
+        "перечисли ровно столько разных реальных объектов, каждый из которых "
+        "действительно относится к теме; не дополняй список выдуманными или "
+        "неподходящими названиями; "
         "свидетельства очевидцев и легенды не выдавай за доказанные факты; "
         "если достоверность конкретного эпизода сомнительна, совсем не включай его; "
         "не добавляй неподтверждённые госпитализации, травмы, отказы актёров "
@@ -191,14 +211,18 @@ def make_script(subject, style, kind="shorts", log=print):
 
     def check(text):
         issues = script_fact_issues(subject, text)
-        review_failed = False
-        if not issues:
+        if issues:
+            return issues, False
+        last_error = None
+        for attempt in range(2):
             try:
-                issues = review_script(subject, text, return_details=True)
+                return review_script(subject, text, return_details=True), False
             except Exception as e:
-                review_failed = True
-                issues = [f"Смысловая проверка недоступна: {e}"]
-        return issues, review_failed
+                last_error = e
+                if attempt == 0:
+                    log("Смысловая проверка временно недоступна; "
+                        "повторяю проверку того же текста")
+        return [f"Смысловая проверка недоступна: {last_error}"], True
 
     best = ""
     last_issues = []
@@ -224,7 +248,7 @@ def make_script(subject, style, kind="shorts", log=print):
                     "только достоверные сведения и набери полную длину за счёт других "
                     "проверяемых фактов по теме. Не повторяй отвергнутые утверждения.")
             prompt += "\nОбязательно устрани замечания:\n" + correction
-        text = _call(prompt).strip()
+        text = _call(prompt, grounded=True).strip()
         for junk in ("```", "**", "##"):
             text = text.replace(junk, "")
         text = text.strip()

@@ -1,3 +1,4 @@
+import json
 import unittest
 from unittest.mock import patch
 
@@ -10,6 +11,7 @@ class FactReviewRecoveryTests(unittest.TestCase):
         with patch.object(gemini, "_call", return_value=payload) as call:
             self.assertEqual(gemini.review_script("Тема", "Текст"), [])
         call.assert_called_once()
+        self.assertTrue(call.call_args.kwargs.get("grounded"))
 
     def test_review_retries_malformed_json(self):
         payload = ('{"issues": [{"quote": "Текст", '
@@ -153,6 +155,63 @@ class FactReviewRecoveryTests(unittest.TestCase):
                 gemini.make_script("Капибары", "Стиль", log=lambda _msg: None)
         self.assertEqual(review.call_count, 8)
 
+    def test_grounded_call_enables_search_and_requires_grounding_metadata(self):
+        payload = {"candidates": [{
+            "content": {"parts": [{"text": "Проверенный текст"}]},
+            "groundingMetadata": {"webSearchQueries": ["реальный факт"]},
+        }]}
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self):
+                return json.dumps(payload).encode("utf-8")
+
+        with patch.dict(gemini.os.environ, {"GEMINI_KEY": "test-key"}), \
+             patch.object(gemini.urllib.request, "urlopen",
+                          return_value=Response()) as urlopen:
+            result = gemini._call("Проверь факт", grounded=True)
+        self.assertEqual(result, "Проверенный текст")
+        request = urlopen.call_args.args[0]
+        body = json.loads(request.data.decode("utf-8"))
+        self.assertEqual(body["tools"], [{"google_search": {}}])
+
+    def test_grounded_call_does_not_accept_answer_without_search(self):
+        payload = {"candidates": [{
+            "content": {"parts": [{"text": "Ответ из памяти модели"}]},
+        }]}
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self):
+                return json.dumps(payload).encode("utf-8")
+
+        with patch.dict(gemini.os.environ, {"GEMINI_KEY": "test-key"}), \
+             patch.object(gemini.urllib.request, "urlopen",
+                          return_value=Response()), \
+             patch("time.sleep", return_value=None):
+            with self.assertRaisesRegex(RuntimeError, "без поиска источников"):
+                gemini._call("Проверь факт", tries=1, grounded=True)
+
+    def test_transient_review_failure_rechecks_same_script(self):
+        script = "Полный вариант сценария. " * 65
+        with patch.object(gemini, "_call", return_value=script) as call, \
+             patch.object(gemini, "review_script",
+                          side_effect=[RuntimeError("HTTP 503"), []]) as review:
+            result = gemini.make_script("Тема", "Стиль", log=lambda _msg: None)
+        self.assertEqual(result, script.strip())
+        call.assert_called_once()
+        self.assertEqual(review.call_count, 2)
+
     def test_writer_omits_doubtful_stories_instead_of_repeating_them(self):
         script = "Полный вариант сценария. " * 65
         with patch.object(
@@ -164,6 +223,9 @@ class FactReviewRecoveryTests(unittest.TestCase):
         self.assertIn("декорации и города съёмок", prompt)
         self.assertIn("заверши текст прямым ответом", prompt)
         self.assertIn("не повторяй обещание интриги", prompt)
+        self.assertIn("Google Search", prompt)
+        self.assertIn("ровно столько разных реальных объектов", prompt)
+        self.assertTrue(call.call_args_list[0].kwargs.get("grounded"))
 
 
 if __name__ == "__main__":
