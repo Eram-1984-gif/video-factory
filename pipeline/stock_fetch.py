@@ -606,29 +606,42 @@ def _fetch_photos(queries, tag_words, dest_dir, aspect="9:16", required_tags=Non
     return paths, total
 
 
-def make_scene_card(scene, dest_dir, aspect="9:16", index=0):
-    """Безопасный фон: текст этой сцены вместо чужого стокового кадра."""
+def make_scene_card(scene, dest_dir, aspect="9:16", index=0, total=None,
+                    infographic=False):
+    """Безопасный фон; infographic=True создаёт короткую различимую сцену."""
     os.makedirs(dest_dir, exist_ok=True)
     ffmpeg, _ = _bins()
     w, h = (720, 1280) if aspect == "9:16" else (1280, 720)
-    stem = f"card_{index:02d}"
+    stem = f"{'infographic' if infographic else 'card'}_{index:02d}"
     dest = os.path.join(dest_dir, stem + ".mp4")
     srt_name = stem + ".srt"
     srt_path = os.path.join(dest_dir, srt_name)
     text = str(scene.get("text") or "Тема видео").strip()
-    width = 28 if aspect == "9:16" else 58
-    wrapped = "\n".join(textwrap.wrap(text, width=width)[:9])
+    if infographic:
+        label = str(scene.get("item") or "").strip()
+        if not label:
+            label = re.split(r"(?<=[.!?…])\s+", text, maxsplit=1)[0]
+            label = " ".join(label.split()[:10])
+            if len(label.split()) == 10 and len(text.split()) > 10:
+                label += "…"
+        if total:
+            label = f"СЦЕНА {index + 1}/{total}\n{label}"
+        text = label
+    width = (24 if infographic else 28) if aspect == "9:16" else (50 if infographic else 58)
+    wrapped = "\n".join(textwrap.wrap(text, width=width)[:(6 if infographic else 9)])
     with open(srt_path, "w", encoding="utf-8") as f:
         f.write(f"1\n00:00:00,000 --> 00:00:{int(PHOTO_SECONDS):02d},000\n{wrapped}\n")
     # libass заметно увеличивает текст при последующем апскейле. Для длинной
     # горизонтальной карточки девять строк при FontSize=24 выходят за нижний край.
     # Компактный шрифт и поля сохраняют весь текст внутри обоих форматов.
-    font_size = 10 if aspect == "9:16" else 16
+    font_size = (12 if infographic else 10) if aspect == "9:16" else (18 if infographic else 16)
     style = (f"FontName=Arial,FontSize={font_size},PrimaryColour=&HFFFFFF,"
              "OutlineColour=&H90000000,BorderStyle=1,Outline=1,Shadow=0,"
              "Alignment=5,MarginL=45,MarginR=45,MarginV=80,WrapStyle=0")
+    palette = ("0x18324a", "0x3b244d", "0x17453d", "0x4b3020", "0x263a5d", "0x4a2332")
+    background = palette[index % len(palette)] if infographic else "0x18202c"
     cmd = [ffmpeg, "-y", "-v", "error", "-f", "lavfi", "-i",
-           f"color=c=0x18202c:s={w}x{h}:d={PHOTO_SECONDS}",
+           f"color=c={background}:s={w}x{h}:d={PHOTO_SECONDS}",
            "-vf", f"subtitles='{srt_name}':force_style='{style}'",
            "-t", f"{PHOTO_SECONDS:.2f}", "-an", "-c:v", "libx264",
            "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p", dest]

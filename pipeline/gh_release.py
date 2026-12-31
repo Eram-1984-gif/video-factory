@@ -67,6 +67,25 @@ def daily_pending_exists(channel, day):
     return _daily_asset_exists(channel, day, "pending")
 
 
+def read_daily_marker(channel, day, kind="success"):
+    """Читает маркер без удаления или изменения исходного результата публикации."""
+    repo, token = _repo_token()
+    rel = _get_release(repo, token)
+    asset_name = f"{day}_{channel}_{kind}.json"
+    for asset in rel.get("assets", []):
+        if asset.get("name") == asset_name:
+            payload = _req("GET", asset["browser_download_url"], token)
+            if not isinstance(payload, dict):
+                raise RuntimeError(f"Маркер {asset_name} не является JSON-объектом")
+            return payload
+    return None
+
+
+def long_recovery_exists(channel, day, kind="success"):
+    """Отдельный реестр восстановления не изменяет daily success/pending."""
+    return _daily_asset_exists(channel, day, f"long_recovery_{kind}")
+
+
 def upload_text_asset(text, asset_name, log=print):
     """Небольшой JSON/TXT-маркер в том же архиве, что и видео."""
     repo, token = _repo_token()
@@ -104,6 +123,52 @@ def clear_daily_pending(channel, day, log=print):
         if asset.get("name") == asset_name:
             _req("DELETE", f"{API}/repos/{repo}/releases/assets/{asset['id']}", token)
             log(f"Архив GitHub: снят маркер {asset_name}")
+
+
+def mark_long_recovery_pending(channel, day, topic_id, log=print):
+    """Pending только для длинной версии; исходные маркеры Shorts не трогаются."""
+    payload = {
+        "schema_version": 1,
+        "content_id": f"{day}:{channel}:{topic_id}",
+        "channel": channel,
+        "day": day,
+        "topic_id": topic_id,
+        "scope": "long_only",
+        "status": "pending",
+    }
+    upload_text_asset(json.dumps(payload, ensure_ascii=False, indent=2),
+                      f"{day}_{channel}_long_recovery_pending.json", log=log)
+
+
+def clear_long_recovery_pending(channel, day, log=print):
+    """Снимается только pending восстановления после записи его результата."""
+    repo, token = _repo_token()
+    rel = _get_release(repo, token)
+    asset_name = f"{day}_{channel}_long_recovery_pending.json"
+    for asset in rel.get("assets", []):
+        if asset.get("name") == asset_name:
+            _req("DELETE", f"{API}/repos/{repo}/releases/assets/{asset['id']}", token)
+            log(f"Архив GitHub: снят маркер {asset_name}")
+
+
+def mark_long_recovery_success(channel, day, topic_id, urls, platforms=None,
+                               errors=None, log=print):
+    """Фиксирует отдельный результат long_only, сохраняя исходный partial-маркер."""
+    failures = errors or {}
+    payload = {
+        "schema_version": 1,
+        "content_id": f"{day}:{channel}:{topic_id}",
+        "channel": channel,
+        "day": day,
+        "topic_id": topic_id,
+        "scope": "long_only",
+        "urls": urls,
+        "platforms": platforms or {},
+        "errors": failures,
+        "status": "partial" if failures else "success",
+    }
+    upload_text_asset(json.dumps(payload, ensure_ascii=False, indent=2),
+                      f"{day}_{channel}_long_recovery_success.json", log=log)
 
 
 def mark_daily_success(channel, day, topic_id, urls, platforms=None, errors=None, log=print):
