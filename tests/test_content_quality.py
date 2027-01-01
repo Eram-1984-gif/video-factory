@@ -111,6 +111,43 @@ class ContentQualityTests(unittest.TestCase):
         with patch.object(gemini, "_call", return_value=json.dumps(wrong_name, ensure_ascii=False)):
             self.assertEqual(gemini.make_scene_plan(structured, 50, log=lambda _m: None), [])
 
+    def test_scene_plan_retries_with_feedback_after_count_mismatch(self):
+        scenes = [
+            {"text": "Вступление", "queries": ["film set"], "must_tags": ["film"], "item": ""},
+            {"text": "Первый — «Ворон»", "queries": ["film camera"], "must_tags": ["camera"], "item": "Ворон"},
+            {"text": "Второй — «Рассвет»", "queries": ["movie set"], "must_tags": ["movie"], "item": "Рассвет"},
+            {"text": "Финал", "queries": ["cinema"], "must_tags": ["cinema"], "item": ""},
+        ]
+        script = "Два фильма. " + " ".join(s["text"] for s in scenes)
+        merged = [scenes[0],
+                  {**scenes[1], "text": "Оба фильма сразу", "item": "Ворон"},
+                  scenes[3]]
+        prompts = []
+
+        def fake_call(prompt, **_kwargs):
+            prompts.append(prompt)
+            return json.dumps(merged if len(prompts) == 1 else scenes,
+                              ensure_ascii=False)
+
+        with patch.object(gemini, "_call", side_effect=fake_call) as call:
+            result = gemini.make_scene_plan(script, 50, log=lambda _m: None)
+        self.assertEqual(len(result), 4)
+        self.assertEqual(call.call_count, 2)
+        self.assertIn("получилось 1 объектов вместо 2", prompts[1])
+
+    def test_scene_plan_gives_up_after_second_mismatch(self):
+        script = "Два фильма. Первый — «Ворон». Второй — «Рассвет». Финал."
+        merged = [
+            {"text": "Вступление", "queries": ["film set"], "must_tags": ["film"], "item": ""},
+            {"text": "Оба фильма сразу", "queries": ["film camera"], "must_tags": ["camera"], "item": "Ворон"},
+            {"text": "Финал", "queries": ["cinema"], "must_tags": ["cinema"], "item": ""},
+        ]
+        with patch.object(gemini, "_call",
+                          return_value=json.dumps(merged, ensure_ascii=False)) as call:
+            self.assertEqual(gemini.make_scene_plan(script, 50,
+                                                    log=lambda _m: None), [])
+        self.assertEqual(call.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()
