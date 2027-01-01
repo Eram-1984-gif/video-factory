@@ -540,7 +540,7 @@ def _review_issue_text(item, script):
 def _remove_rejected_sentences(script, issues):
     """Удаляет только предложения с отвергнутыми цитатами, остальное сохраняет."""
     quotes = [issue["quote"] for issue in issues
-              if isinstance(issue, dict) и issue.get("quote") in script]
+              if isinstance(issue, dict) and issue.get("quote") in script]
     if not quotes:
         return script.strip(), []
     sentences = [part.strip() for part in
