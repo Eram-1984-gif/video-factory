@@ -6,6 +6,8 @@ import xml.etree.ElementTree as ET
 
 MODEL = "gemini-flash-lite-latest"
 RETRYABLE_HTTP = {408, 425, 429, 500, 502, 503, 504}
+HIGH_DEMAND_HTTP = {503}
+_URL_CONTEXT_OK = True
 MAX_SOURCE_URLS = 6
 NEWS_CANDIDATES = 8
 WIKIPEDIA_CANDIDATES = 4
@@ -441,7 +443,10 @@ def _call(prompt, json_mode=False, tries=3, grounded=False, source_urls=None):
         request["tools"] = [{"url_context": {}}]
     body = json.dumps(request).encode("utf-8")
     last = None
-    for i in range(tries):
+    i = 0
+    max_tries = tries
+    while i < max_tries:
+        delay = 10
         try:
             req = urllib.request.Request(url, data=body,
                                          headers={"Content-Type": "application/json"})
@@ -456,32 +461,51 @@ def _call(prompt, json_mode=False, tries=3, grounded=False, source_urls=None):
             last = _safe_api_error(e, key)
             if e.code not in RETRYABLE_HTTP:
                 break
+            if e.code in HIGH_DEMAND_HTTP:
+                # Всплеск спроса на flash-lite обычно недолгий, но дольше
+                # стандартных десяти секунд: даём модели несколько минут остыть.
+                if max_tries < 6:
+                    max_tries = 6
+                delay = min(120, 20 * (2 ** i))
         except Exception as e:
             last = _safe_api_error(e, key)
-        if i + 1 < tries:
-            time.sleep(10)
+        i += 1
+        if i < max_tries:
+            time.sleep(delay)
     raise RuntimeError(f"Gemini недоступен ({model}): {last}")
+
+
+def _prompt_with_source_note(prompt, source_urls):
+    urls = _clean_source_urls(source_urls)
+    if not urls:
+        return prompt
+    return prompt + ("\n\nURL context не подтвердил чтение. Сверяй конкретные "
+                     "детали с этими источниками и не выдумывай вне их:\n"
+                     + "\n".join(urls))
 
 
 def _call_with_source_fallback(prompt, json_mode=False, grounded=False,
                                source_urls=None, log=print):
     """Grounded-вызов с мягким резервом: если API ответил без метаданных
-    URL context, повторяем без инструмента, но с теми же URL в тексте."""
+    URL context, повторяем без инструмента, но с теми же URL в тексте.
+    После первого такого ответа grounded-режим не дёргаем повторно."""
+    global _URL_CONTEXT_OK
     if not grounded:
         return _call(prompt, json_mode=json_mode)
+    if not _URL_CONTEXT_OK:
+        return _call(_prompt_with_source_note(prompt, source_urls),
+                     json_mode=json_mode)
     try:
         return _call(prompt, json_mode=json_mode, grounded=True,
                      source_urls=source_urls)
     except RuntimeError as exc:
         if "без подтверждённого чтения источников URL context" not in str(exc):
             raise
-        urls = _clean_source_urls(source_urls)
+        _URL_CONTEXT_OK = False
         log("Gemini не подтвердил чтение URL context; повторяю запрос "
             "с теми же источниками без grounded-режима")
-        prompt += ("\n\nURL context не подтвердил чтение. Сверяй конкретные "
-                   "детали с этими источниками и не выдумывай вне их:\n"
-                   + "\n".join(urls))
-        return _call(prompt, json_mode=json_mode)
+        return _call(_prompt_with_source_note(prompt, source_urls),
+                     json_mode=json_mode)
 
 
 def script_fact_issues(subject, script):
