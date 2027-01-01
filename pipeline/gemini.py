@@ -81,6 +81,16 @@ def _topic_keywords(subject):
     return keywords
 
 
+def _topic_roots(subject):
+    """Корни ключевых слов темы для проверки релевантности заголовков."""
+    roots = []
+    for word in _topic_keywords(subject):
+        root = word[:max(4, len(word) - 2)]
+        if root not in roots:
+            roots.append(root)
+    return roots
+
+
 class _NoGoogleNewsResults(LookupError):
     """RSS доступен, но по этой вечной теме нет новостной выдачи."""
 
@@ -225,7 +235,10 @@ def _read_google_news(subject):
 
 
 def _read_wikipedia(subject):
-    """Резервные энциклопедические источники для вечных тем без свежих новостей."""
+    """Резервные энциклопедические источники для вечных тем без свежих новостей.
+    Принимает только страницы, чьи заголовки совпадают с ключевыми словами
+    темы: дословная формулировка иначе даёт нерелевантные нечёткие совпадения."""
+    roots = _topic_roots(subject)
     items = []
     seen = set()
     for query in _topic_search_queries(subject):
@@ -240,16 +253,20 @@ def _read_wikipedia(subject):
                 payload = json.loads(resp.read().decode("utf-8"))
         except Exception:
             continue
+        page_items = []
         for page in payload.get("query", {}).get("search", []):
             title = str(page.get("title") or "").strip()
             if not title or title.casefold() in seen:
                 continue
+            if roots and not any(root in title.lower() for root in roots):
+                continue
             seen.add(title.casefold())
             article_url = ("https://ru.wikipedia.org/wiki/"
                            + urllib.parse.quote(title.replace(" ", "_")))
-            items.append({"title": title, "link": article_url,
-                          "source": "Википедия", "url": article_url})
-        if items:
+            page_items.append({"title": title, "link": article_url,
+                               "source": "Википедия", "url": article_url})
+        if page_items:
+            items.extend(page_items)
             break
     return items[:WIKIPEDIA_CANDIDATES]
 
@@ -257,11 +274,7 @@ def _read_wikipedia(subject):
 def _accept_encyclopedic_sources(subject, candidates):
     """Принимает энциклопедические источники по корням ключевых слов темы,
     когда Gemini-отбор дважды отклонил всех кандидатов."""
-    roots = []
-    for word in _topic_keywords(subject):
-        root = word[:max(4, len(word) - 2)]
-        if root not in roots:
-            roots.append(root)
+    roots = _topic_roots(subject)
     accepted = []
     for item in candidates:
         if item.get("source") != "Википедия":
