@@ -133,6 +133,30 @@ class ContentQualityTests(unittest.TestCase):
         for item in call.call_args_list:
             self.assertTrue(item.kwargs["grounded"])
 
+    def test_long_part_retry_recovers_from_degenerate_response(self):
+        short = "Короткий ответ. " + "слово " * 100
+        part = "Содержательная часть. " + "слово " * 84
+        degenerate = "Обрыв."
+        with patch.object(gemini, "research_sources", return_value=["https://example.com/source"]), \
+             patch.object(gemini, "_call",
+                          side_effect=[short] * 4 + [part, degenerate, part, part]) as call, \
+             patch.object(gemini, "review_script", return_value=[]):
+            result = gemini.make_script("Тема", "Стиль", kind="long", log=lambda _m: None)
+        self.assertEqual(result, " ".join([part.strip()] * 3))
+        self.assertEqual(call.call_count, 8)
+
+    def test_long_part_retry_still_fails_after_three_degenerate_parts(self):
+        short = "Короткий ответ. " + "слово " * 100
+        degenerate = "Обрыв."
+        part = "Содержательная часть. " + "слово " * 84
+        with patch.object(gemini, "research_sources", return_value=["https://example.com/source"]), \
+             patch.object(gemini, "_call",
+                          side_effect=[short] * 4 + [part] + [degenerate] * 3), \
+             patch.object(gemini, "review_script", return_value=[]):
+            with self.assertRaises(RuntimeError) as ctx:
+                gemini.make_script("Тема", "Стиль", kind="long", log=lambda _m: None)
+        self.assertIn("часть 2 содержит только 1 слов", str(ctx.exception))
+
     def test_scene_plan_requires_one_scene_per_list_item(self):
         scenes = [
             {"text": "Два фильма о съёмках", "queries": ["film set"], "must_tags": ["film"], "item": ""},
