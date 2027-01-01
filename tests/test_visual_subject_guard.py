@@ -156,8 +156,7 @@ class VisualSubjectGuardTests(unittest.TestCase):
         working.assert_called_once()
 
     def test_scene_switches_from_empty_video_search_to_photos(self):
-        with patch.dict(os.environ, {"PIXABAY_KEY": "test"}), \
-             patch.object(stock_fetch, "_pixabay_search", return_value=[]), \
+        with patch.object(stock_fetch, "_video_sources", return_value=[]), \
              patch.object(stock_fetch, "_fetch_photos",
                           return_value=(["/tmp/photo.mp4"], 8)) as photos:
             result = stock_fetch.fetch_scene_clip(
@@ -167,6 +166,7 @@ class VisualSubjectGuardTests(unittest.TestCase):
 
     def test_general_pool_can_use_photos_without_pixabay_key(self):
         with patch.dict(os.environ, {}, clear=True), \
+             patch.object(stock_fetch, "_video_sources", return_value=[]), \
              patch.object(stock_fetch, "_fetch_photos",
                           return_value=(["/tmp/photo.mp4"], 8)) as photos:
             result = stock_fetch.fetch_clips(

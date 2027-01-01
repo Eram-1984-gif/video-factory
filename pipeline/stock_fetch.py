@@ -1,13 +1,21 @@
 # -*- coding: utf-8 -*-
 """Визуальные материалы с проверкой тегов и яркости.
 
-Сначала используются видео Pixabay. Если их нет или они не подходят, фотографии
-из нескольких источников превращаются в короткие MP4-фрагменты. Сбой одного
-сервиса не останавливает поиск в остальных."""
-import html, json, os, re, shutil, subprocess, textwrap, time, urllib.parse, urllib.request
+Видео ищется по цепочке источников (Pixabay, Pexels, Wikimedia Commons,
+Internet Archive, NASA); затем фотографии из нескольких сервисов превращаются
+в короткие MP4-фрагменты. Сбой одного сервиса не останавливает поиск
+в остальных, а отказавший по HTTP 401/403/429 отключается до конца запуска."""
+import html, json, os, re, shutil, subprocess, textwrap, time
+import urllib.error, urllib.parse, urllib.request
 
 UA = {"User-Agent": "VideoFactory/1.0 (https://github.com/Eram-1984-gif/video-factory)"}
 MIN_BRIGHTNESS = 45  # средняя яркость кадра 0-255; ниже — почти чёрное видео
+MAX_DOWNLOAD_BYTES = 400_000_000  # полнометражные файлы архивов не качаем
+FATAL_HTTP = {401, 403}  # мёртвый ключ/запрет: повторы только вызывают 429
+BAN_HTTP = FATAL_HTTP | {429}  # провайдер отключается до конца запуска
+
+# Отказавшие провайдеры живут в пределах одного процесса-раннера.
+_dead_providers = set()
 PHOTO_SECONDS = 8.0
 
 _STATIC_URLS = [
@@ -100,24 +108,40 @@ def _get_json(url, tries=4, headers=None, timeout=30):
             req = urllib.request.Request(url, headers=request_headers)
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 return json.loads(r.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            if e.code in FATAL_HTTP:
+                raise  # повтор с тем же ключом бессмысленен и ведёт к 429
+            if i == tries - 1:
+                raise
+            time.sleep(5)
         except Exception:
             if i == tries - 1:
                 raise
             time.sleep(5)
 
 
-def _download(url, dest, tries=4, min_bytes=50000):
+def _download(url, dest, tries=4, min_bytes=50000, max_bytes=MAX_DOWNLOAD_BYTES):
     for i in range(tries):
         try:
             req = urllib.request.Request(url, headers=UA)
             with urllib.request.urlopen(req, timeout=120) as r, open(dest, "wb") as f:
+                length = r.headers.get("Content-Length")
+                if length and int(length) > max_bytes:
+                    raise ValueError(
+                        f"файл слишком большой ({int(length) // 1_000_000} МБ)")
+                received = 0
                 while True:
                     chunk = r.read(1 << 20)
                     if not chunk:
                         break
+                    received += len(chunk)
+                    if received > max_bytes:
+                        raise ValueError("файл превысил лимит размера")
                     f.write(chunk)
             if os.path.getsize(dest) >= min_bytes:
                 return True
+        except ValueError:
+            break  # перегруз повторять бессмысленно
         except Exception:
             pass
         if i + 1 < tries:
@@ -173,6 +197,237 @@ def _pixabay_search(query, key, per_page=50):
            f"&q={urllib.parse.quote(query)}&per_page={per_page}"
            f"&safesearch=true&video_type=film")
     return _get_json(url).get("hits", [])
+
+
+def _video(provider, vid, url, width, height, duration, tags, credit):
+    return {"id": f"{provider}_{vid}", "provider": provider, "url": url,
+            "width": width or 0, "height": height or 0,
+            "duration": float(duration or 0),
+            "tags": (tags or "").lower(), "credit": credit or provider}
+
+
+def _pixabay_normalised(hits):
+    """Приводит клипы Pixabay к общему виду видеокандидатов."""
+    out = []
+    for hit in hits or []:
+        rends = hit.get("videos") or {}
+        rend = rends.get("medium") or rends.get("large") or rends.get("small")
+        if not rend or not rend.get("url"):
+            continue
+        out.append(_video("pixabay", hit.get("id"), rend["url"],
+                          rend.get("width"), rend.get("height"),
+                          hit.get("duration"), hit.get("tags"),
+                          f"Pixabay: {hit.get('pageURL', '')}"))
+    return out
+
+
+def _pexels_video_search(query, per_page=30):
+    """Видео Pexels по тому же PEXELS_KEY, что и фотографии."""
+    key = os.environ.get("PEXELS_KEY")
+    if not key:
+        return []
+    params = urllib.parse.urlencode({"query": query, "per_page": min(per_page, 80)})
+    data = _get_json("https://api.pexels.com/videos/search?" + params, tries=2,
+                     headers={"Authorization": key}, timeout=20)
+    out = []
+    for clip in data.get("videos", []):
+        files = [f for f in clip.get("video_files") or []
+                 if f.get("link") and (f.get("width") or 0) >= 500]
+        if not files:
+            continue
+        files.sort(key=lambda f: abs((f.get("width") or 1280) - 1280))
+        chosen = files[0]
+        user = str((clip.get("user") or {}).get("name") or "Pexels")
+        out.append(_video("pexels", clip.get("id"), chosen["link"],
+                          chosen.get("width"), chosen.get("height"),
+                          clip.get("duration") or 10, query,
+                          f"Pexels: {user} ({clip.get('url', '')})"))
+    return out
+
+
+def _wikimedia_video_search(query, per_page=30):
+    """Видео с Wikimedia Commons без ключа."""
+    params = urllib.parse.urlencode({
+        "action": "query", "generator": "search",
+        "gsrsearch": f"{query} filetype:video", "gsrlimit": per_page,
+        "prop": "imageinfo", "iiprop": "url|size|mime|extmetadata",
+        "format": "json", "utf8": 1})
+    data = _get_json("https://commons.wikimedia.org/w/api.php?" + params,
+                     tries=2, timeout=20)
+    out = []
+    pages = (data.get("query") or {}).get("pages") or {}
+    for page in pages.values():
+        info = (page.get("imageinfo") or [{}])[0]
+        url = str(info.get("url") or "")
+        if not url or not str(info.get("mime") or "").startswith("video/"):
+            continue
+        title = str(page.get("title") or "")
+        meta = info.get("extmetadata") or {}
+        description = html.unescape(re.sub(
+            r"<[^>]+>", " ",
+            str((meta.get("ImageDescription") or {}).get("value", ""))))
+        out.append(_video("wikimedia", page.get("pageid"), url,
+                          info.get("width"), info.get("height"), 10,
+                          _normalise_tags(title + " " + description),
+                          "Wikimedia Commons: " + url.rsplit("/", 1)[-1]))
+    return out
+
+
+ARCHIVE_METADATA_LIMIT = 6   # запросов метаданных на один поисковый запрос
+ARCHIVE_MAX_RESULTS = 8      # кандидатов от архива на запрос
+
+
+def _archive_video_search(query, per_page=30):
+    """Видео общественного достояния с Internet Archive без ключа."""
+    params = urllib.parse.urlencode({
+        "q": f"({query}) AND mediatype:movies",
+        "fl[]": ["identifier", "title"], "rows": per_page,
+        "sort[]": "downloads desc", "output": "json"})
+    data = _get_json("https://archive.org/advancedsearch.php?" + params,
+                     tries=2, timeout=20)
+    out = []
+    checked = 0
+    for doc in (data.get("response") or {}).get("docs") or []:
+        if len(out) >= ARCHIVE_MAX_RESULTS or checked >= ARCHIVE_METADATA_LIMIT:
+            break
+        ident = doc.get("identifier")
+        if not ident:
+            continue
+        checked += 1
+        try:
+            meta = _get_json(f"https://archive.org/metadata/{ident}",
+                             tries=1, timeout=15)
+        except Exception:
+            continue
+        files = []
+        for entry in meta.get("files") or []:
+            name = str(entry.get("name") or "")
+            if not name.lower().endswith(".mp4"):
+                continue
+            try:
+                size = int(entry.get("size") or 0)
+            except (TypeError, ValueError):
+                size = 0
+            if size > MAX_DOWNLOAD_BYTES:
+                continue
+            files.append((0 if "512kb" in name else 1, size, name))
+        if not files:
+            continue
+        files.sort()
+        name = files[0][2]
+        title = str(doc.get("title") or ident)
+        out.append(_video(
+            "archive", ident,
+            f"https://archive.org/download/{ident}/{urllib.parse.quote(name)}",
+            0, 0, 10, title,
+            f"Internet Archive: {title} (https://archive.org/details/{ident})"))
+    return out
+
+
+NASA_ASSET_LIMIT = 8  # запросов списка файлов на один поисковый запрос
+
+
+def _nasa_video_search(query, per_page=30):
+    """Видео NASA Images без ключа; нетематические запросы отфильтрует тег."""
+    params = urllib.parse.urlencode({"q": query, "media_type": "video"})
+    data = _get_json("https://images-api.nasa.gov/search?" + params,
+                     tries=2, timeout=20)
+    out = []
+    items = ((data.get("collection") or {}).get("items") or [])[:NASA_ASSET_LIMIT]
+    for item in items:
+        meta = (item.get("data") or [{}])[0]
+        nasa_id = meta.get("nasa_id")
+        if not nasa_id:
+            continue
+        try:
+            assets = _get_json(
+                "https://images-api.nasa.gov/asset/"
+                + urllib.parse.quote(str(nasa_id)), tries=1, timeout=15)
+        except Exception:
+            continue
+        urls = [str(a.get("href") or "")
+                for a in ((assets.get("collection") or {}).get("items") or [])]
+        mp4s = [u for u in urls
+                if u.startswith("http") and u.lower().endswith(".mp4")]
+        if not mp4s:
+            continue
+        small = [u for u in mp4s
+                 if "small" in u.lower() or "preview" in u.lower()]
+        title = str(meta.get("title") or nasa_id)
+        keywords = " ".join(map(str, meta.get("keywords") or []))
+        out.append(_video("nasa", nasa_id, (small or mp4s)[0], 0, 0, 10,
+                          title + " " + keywords,
+                          f"NASA: {title} "
+                          f"(https://images.nasa.gov/details-{nasa_id})"))
+    return out
+
+
+def _video_sources():
+    """Видеоисточники по очереди. Закрытые — только при наличии ключа."""
+    sources = []
+    key = os.environ.get("PIXABAY_KEY")
+    if key:
+        sources.append(("Pixabay Video",
+                        lambda q, per_page=30: _pixabay_normalised(
+                            _pixabay_search(q, key, per_page))))
+    if os.environ.get("PEXELS_KEY"):
+        sources.append(("Pexels Video", _pexels_video_search))
+    sources += [("Wikimedia Video", _wikimedia_video_search),
+                ("Internet Archive", _archive_video_search),
+                ("NASA Video", _nasa_video_search)]
+    return sources
+
+
+def _video_candidates(hits, tag_words, want_portrait, seen_ids,
+                      required_tags=None, scene=None):
+    """Отфильтрованные кандидаты видео из нормализованных источников."""
+    out = []
+    for hit in hits:
+        vid = hit.get("id")
+        if not vid or vid in seen_ids or not hit.get("url"):
+            continue
+        seen_ids.add(vid)
+        tags = (hit.get("tags") or "").lower()
+        if scene is not None:
+            if not _scene_matches(tags, scene):
+                continue
+        elif tag_words and not _has_any_tag(tags, tag_words):
+            continue
+        if required_tags and not _has_required_subject(tags, required_tags):
+            continue
+        if hit.get("duration", 10) < 3:
+            continue
+        w, h = hit.get("width") or 0, hit.get("height") or 0
+        if w and h and min(w, h) < 500:
+            continue
+        item = dict(hit)
+        item["_score"] = 1 if w and h and (h > w) == want_portrait else 0
+        out.append(item)
+    out.sort(key=lambda x: (x["_score"], x.get("height") or 0), reverse=True)
+    return out
+
+
+def _search_video_sources(queries, per_page, collect, log):
+    """Опрашивает цепочку видеоисточников; отказавшие отключаются до конца
+    запуска, чтобы их повторный дёрганье не съедало минуты и лимиты."""
+    for name, search in _video_sources():
+        if name in _dead_providers:
+            continue
+        for q in queries:
+            try:
+                hits = search(q, per_page=per_page)
+            except urllib.error.HTTPError as e:
+                if e.code in BAN_HTTP:
+                    _dead_providers.add(name)
+                    log(f"  {name}: недоступен (HTTP {e.code}); "
+                        "источник отключён до конца запуска")
+                    break
+                log(f"  {name}: поиск '{q}' не удался: {e}")
+                continue
+            except Exception as e:
+                log(f"  {name}: поиск '{q}' не удался: {e}")
+                continue
+            collect(hits)
 
 
 def _normalise_tags(value):
@@ -661,39 +916,38 @@ def make_scene_card(scene, dest_dir, aspect="9:16", index=0, total=None,
 def fetch_scene_clip(scene, dest_dir, used_ids=None, aspect="9:16", log=print,
                      required_tags=None):
     """Один клип строго под сцену и главный объект темы.
-    Видео Pixabay → фотографии из цепочки источников. None — ничего не подошло."""
-    key = os.environ.get("PIXABAY_KEY")
+    Видеоисточники по очереди → фотографии из цепочки источников.
+    None — ничего не подошло."""
     os.makedirs(dest_dir, exist_ok=True)
     want_portrait = aspect == "9:16"
     seen = set()
     cands = []
-    if not key:
-        log("  Pixabay Video пропущен: нет PIXABAY_KEY; переключаюсь на другие источники")
-    for q in scene.get("queries", []) if key else []:
-        try:
-            hits = _pixabay_search(q, key, per_page=30)
-        except Exception as e:
-            log(f"  сцена: поиск '{q}' не удался: {e}")
-            continue
-        cands += _candidates(hits, scene.get("must_tags", []),
-                             want_portrait, seen, required_tags=required_tags,
-                             scene=scene)
-    cands.sort(key=lambda x: (x[0], x[1]), reverse=True)
+
+    def collect(hits):
+        cands.extend(_video_candidates(
+            hits, scene.get("must_tags", []), want_portrait, seen,
+            required_tags=required_tags, scene=scene))
+
+    _search_video_sources(scene.get("queries", []), 30, collect, log)
+    cands.sort(key=lambda x: (x["_score"], x.get("height") or 0), reverse=True)
     if used_ids is None:
         used_ids = set()
-    for score, h, dur, url, vid, tags in cands[:6]:
-        if vid in used_ids:
+    for hit in cands[:6]:
+        if hit["id"] in used_ids:
             continue
-        dest = os.path.join(dest_dir, f"scene_{vid}.mp4")
-        if not _download(url, dest):
+        safe_id = re.sub(r"[^A-Za-z0-9_.-]", "_", str(hit["id"]))
+        dest = os.path.join(dest_dir, f"scene_{safe_id}.mp4")
+        if not _download(hit["url"], dest):
             continue
         bright = _brightness(dest)
         if bright is not None and bright < MIN_BRIGHTNESS:
-            log(f"  клип {vid}: пропуск, слишком тёмный ({bright:.0f})")
+            log(f"  клип {hit['id']}: пропуск, слишком тёмный ({bright:.0f})")
             os.remove(dest)
             continue
-        used_ids.add(vid)
-        log(f"  сцена «{scene['text'][:45]}…» → клип {vid} ({tags})")
+        used_ids.add(hit["id"])
+        log(f"  сцена «{scene['text'][:45]}…» → {hit['provider']} "
+            f"клип {hit['id']} ({hit['tags'][:60]})")
+        _save_credit(dest_dir, hit)
         return dest
     photos, _ = _fetch_photos(
         scene.get("queries", []), scene.get("must_tags", []), dest_dir, aspect,
@@ -707,38 +961,37 @@ def fetch_scene_clip(scene, dest_dir, used_ids=None, aspect="9:16", log=print,
 
 def fetch_clips(queries, tag_words, need_seconds, dest_dir, aspect="9:16",
                 max_clips=22, log=print):
-    """Тематический пул: видео Pixabay, затем фото из остальных сервисов."""
-    key = os.environ.get("PIXABAY_KEY")
+    """Тематический пул: видеоисточники по очереди, затем фото из сервисов."""
     os.makedirs(dest_dir, exist_ok=True)
     tag_words = [w.lower() for w in tag_words]
     want_portrait = aspect == "9:16"
     seen_ids = set()
     picked = []
-    if not key:
-        log("Pixabay Video пропущен: нет PIXABAY_KEY; использую дополнительные источники")
-    for q in queries if key else []:
-        try:
-            hits = _pixabay_search(q, key)
-        except Exception as e:
-            log(f"Pixabay поиск '{q}' не удался: {e}")
-            continue
-        picked += _candidates(hits, tag_words, want_portrait, seen_ids)
 
-    picked.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    def collect(hits):
+        picked.extend(_video_candidates(hits, tag_words, want_portrait, seen_ids))
+
+    log("Видеоисточники: " + ", ".join(name for name, _ in _video_sources()))
+    _search_video_sources(queries, 50, collect, log)
+
+    picked.sort(key=lambda x: (x["_score"], x.get("height") or 0), reverse=True)
     paths, total = [], 0.0
-    for score, h, dur, url, vid, tags in picked:
+    for hit in picked:
         if total >= need_seconds or len(paths) >= max_clips:
             break
-        dest = os.path.join(dest_dir, f"clip_{vid}.mp4")
-        if _download(url, dest):
+        safe_id = re.sub(r"[^A-Za-z0-9_.-]", "_", str(hit["id"]))
+        dest = os.path.join(dest_dir, f"clip_{safe_id}.mp4")
+        if _download(hit["url"], dest):
             bright = _brightness(dest)
             if bright is not None and bright < MIN_BRIGHTNESS:
-                log(f"  клип {vid}: пропуск, слишком тёмный (яркость {bright:.0f})")
+                log(f"  клип {hit['id']}: пропуск, слишком тёмный (яркость {bright:.0f})")
                 os.remove(dest)
                 continue
             paths.append(dest)
-            total += dur
-            log(f"  клип {vid}: {dur:.0f}с ({tags})")
+            total += hit.get("duration") or 10
+            log(f"  {hit['provider']} клип {hit['id']}: "
+                f"{hit.get('duration', 0):.0f}с ({hit['tags'][:60]})")
+            _save_credit(dest_dir, hit)
     if total < need_seconds and len(paths) < max_clips:
         photos, photo_seconds = _fetch_photos(
             queries, tag_words, dest_dir, aspect, used_ids=seen_ids,
