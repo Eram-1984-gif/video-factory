@@ -235,9 +235,12 @@ def make_video(ch, topic, kind, work_dir):
             "Визуальная проверка не пройдена: план сцен недоступен; "
             "ролик из одной общей текстовой карточки не создаётся")
     used_ids = set()
+    # Сцены без точного совпадения получают второй шанс: повторный поиск
+    # по главному объекту темы (visual), прежде чем место займёт инфографика.
     scene_clips = [stock_fetch.fetch_scene_clip(
         sc, mats_dir, used_ids, aspect=aspect, log=log,
-        required_tags=visual[1] if visual and visual[1] else None)
+        required_tags=visual[1] if visual and visual[1] else None,
+        fallback=visual if visual and visual[0] else None)
         for sc in scene_plan]
     real = sum(1 for c in scene_clips if c)
     min_real = (len(scene_plan) + 1) // 2
