@@ -882,8 +882,18 @@ def make_script(subject, style, kind="shorts", log=print):
                     part_prompt += ("\nВ этой части раскрой только следующие объекты "
                                     "из уже проверенного списка, сохраняя их названия "
                                     "дословно: " + json.dumps(assigned, ensure_ascii=False))
-                part = _call_with_source_fallback(
-                    part_prompt, grounded=True, source_urls=source_urls).strip()
+                # Одна деградировавшая часть не должна хоронить всю сборку:
+                # повторяем её до трёх раз, прежде чем признать неудачу.
+                part = ""
+                for attempt in range(3):
+                    part = _call_with_source_fallback(
+                        part_prompt, grounded=True,
+                        source_urls=source_urls).strip()
+                    if len(part.split()) >= 80:
+                        break
+                    if attempt < 2:
+                        log(f"Часть {index + 1} короткая "
+                            f"({len(part.split())} слов), повтор {attempt + 2} из 3")
                 if len(part.split()) < 80:
                     raise RuntimeError(
                         f"часть {index + 1} содержит только {len(part.split())} слов")
