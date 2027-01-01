@@ -8,12 +8,67 @@ MODEL = "gemini-flash-lite-latest"
 RETRYABLE_HTTP = {408, 425, 429, 500, 502, 503, 504}
 MAX_SOURCE_URLS = 6
 NEWS_CANDIDATES = 8
+WIKIPEDIA_CANDIDATES = 4
 
 _LIST_NUMBERS = {
     "один": 1, "одна": 1, "одно": 1, "два": 2, "две": 2, "три": 3,
     "четыре": 4, "пять": 5, "шесть": 6, "семь": 7, "восемь": 8,
     "девять": 9, "десять": 10, "одиннадцать": 11, "двенадцать": 12,
 }
+
+_TOPIC_STOPWORDS = {
+    "а", "в", "во", "и", "или", "на", "о", "об", "от", "по", "про",
+    "с", "со", "у", "за", "до", "из", "для", "как", "что", "это",
+    "они", "она", "оно", "все", "всё", "нет", "да", "же", "бы",
+    "вас", "вам", "ваш", "ваша", "ваше", "вашего", "наш", "наша",
+    "которые", "которых", "которая", "который", "которое", "если",
+    "топ", "факт", "факты", "фактов", "самых", "самые", "самый",
+    "интересных", "интересные", "удивительных", "удивительные",
+    "невероятных", "невероятные", "ошеломляющих", "странных",
+    "смешных", "смешные", "весёлых", "весёлые", "веселых", "веселые",
+    "главных", "главные", "лучших", "лучшие", "новый", "нового",
+    "год", "года", "против", "почему", "зачем", "сколько", "когда",
+    "удивят", "поразят", "изменят", "взгляд", "представление",
+    "научное", "научных", "объяснение", "объяснения", "простыми",
+    "словами", "действительно", "точно", "трудно", "поверить",
+    "the", "of", "and", "in", "on", "for", "to",
+}
+
+
+def _add_search_query(queries, value):
+    """Добавляет поисковую формулировку без дублей и пустых строк."""
+    value = re.sub(r"\s+", " ", str(value or "")).strip(" ,.:;—–-()«»\"")
+    if value and value.casefold() not in {q.casefold() for q in queries}:
+        queries.append(value)
+
+
+def _topic_search_queries(subject):
+    """Даёт безопасные варианты поиска: дословную тему и её предметное ядро."""
+    text = re.sub(r"\[[^]]+\]", " ", str(subject or ""))
+    text = re.sub(r"\s+", " ", text).strip()
+    queries = []
+    _add_search_query(queries, text)
+    if not text:
+        return queries
+    head = re.split(r"[:—–(]", text, maxsplit=1)[0]
+    _add_search_query(queries, head)
+    numbers = "|".join(map(re.escape, _LIST_NUMBERS))
+    core = re.sub(
+        rf"(?<![\w-])(?:\d{{1,2}}|{numbers})(?=\s+[a-zа-яё])", " ",
+        text, flags=re.IGNORECASE)
+    keywords = []
+    for word in re.findall(r"[a-zа-яё]+", core.lower()):
+        if len(word) > 2 and word not in _TOPIC_STOPWORDS and word not in keywords:
+            keywords.append(word)
+    _add_search_query(queries, " ".join(keywords[:4]))
+    _add_search_query(queries, " ".join(keywords[:2]))
+    if keywords:
+        _add_search_query(queries, keywords[0])
+    return queries
+
+
+class _NoGoogleNewsResults(LookupError):
+    """RSS доступен, но по этой вечной теме нет новостной выдачи."""
 
 
 def expected_list_count(subject):
@@ -108,11 +163,8 @@ def _clean_source_urls(urls):
     return cleaned[:MAX_SOURCE_URLS]
 
 
-def _read_google_news(subject):
-    """Делает ровно один RSS-поиск; при недоступности поиска отклоняет тему."""
-    query = re.sub(r"\[[^]]+\]", " ", str(subject or "")).strip()
-    if not query:
-        raise RuntimeError("Пустая тема: источники не запрошены")
+def _read_google_news_query(query):
+    """Читает один RSS-запрос; пустая выдача не считается сбоем сервиса."""
     url = "https://news.google.com/rss/search?" + urllib.parse.urlencode({
         "q": query, "hl": "ru", "gl": "RU", "ceid": "RU:ru"})
     req = urllib.request.Request(url, headers={
@@ -135,9 +187,57 @@ def _read_google_news(subject):
         source = (item.findtext("source") or "").strip()
         if title and link:
             items.append({"title": title, "link": link, "source": source})
-    if not items:
-        raise RuntimeError("Google News не нашёл источники по теме")
     return items
+
+
+def _read_google_news(subject):
+    """Ищет новости сначала по теме, затем по её предметному ядру."""
+    queries = _topic_search_queries(subject)
+    if not queries:
+        raise RuntimeError("Пустая тема: источники не запрошены")
+    items = []
+    seen = set()
+    for query in queries:
+        for item in _read_google_news_query(query):
+            if item["link"] in seen:
+                continue
+            seen.add(item["link"])
+            items.append(item)
+        if len(items) >= NEWS_CANDIDATES:
+            break
+    if not items:
+        raise _NoGoogleNewsResults("Google News не нашёл источники по теме")
+    return items[:NEWS_CANDIDATES]
+
+
+def _read_wikipedia(subject):
+    """Резервные энциклопедические источники для вечных тем без свежих новостей."""
+    items = []
+    seen = set()
+    for query in _topic_search_queries(subject):
+        url = "https://ru.wikipedia.org/w/api.php?" + urllib.parse.urlencode({
+            "action": "query", "list": "search", "srsearch": query,
+            "format": "json", "utf8": 1, "srlimit": WIKIPEDIA_CANDIDATES})
+        req = urllib.request.Request(url, headers={
+            "User-Agent": "Mozilla/5.0 (compatible; video-factory/1.0)",
+            "Accept": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+        except Exception:
+            continue
+        for page in payload.get("query", {}).get("search", []):
+            title = str(page.get("title") or "").strip()
+            if not title or title.casefold() in seen:
+                continue
+            seen.add(title.casefold())
+            article_url = ("https://ru.wikipedia.org/wiki/"
+                           + urllib.parse.quote(title.replace(" ", "_")))
+            items.append({"title": title, "link": article_url,
+                          "source": "Википедия", "url": article_url})
+        if items:
+            break
+    return items[:WIKIPEDIA_CANDIDATES]
 
 
 def _select_relevant_sources(subject, candidates):
@@ -174,34 +274,68 @@ def _select_relevant_sources(subject, candidates):
 
 
 def research_sources(subject, log=print):
-    """Находит прямые релевантные URL для одного сценария и всех его проверок."""
-    items = _read_google_news(subject)
-    try:
-        from googlenewsdecoder import gnewsdecoder
-    except ImportError:
-        raise RuntimeError(
-            "Не установлен googlenewsdecoder: прямые источники недоступны") from None
-    try:
-        decoded = gnewsdecoder([item["link"] for item in items], timeout=10)
-    except Exception as exc:
-        raise RuntimeError(
-            "Не удалось раскрыть ссылки Google News: "
-            f"{_safe_api_error(exc)[:500]}") from None
-    if not isinstance(decoded, list) or len(decoded) != len(items):
-        raise RuntimeError("Декодер Google News вернул некорректный ответ")
+    """Находит прямые релевантные URL для сценария и всех его проверок."""
     candidates = []
     used = set()
-    for item, result in zip(items, decoded):
-        if not isinstance(result, dict) or not result.get("success"):
-            continue
-        urls = _clean_source_urls([result.get("decoded_url")])
-        if not urls or urls[0] in used:
-            continue
-        used.add(urls[0])
-        candidates.append({**item, "url": urls[0]})
+    news_error = None
+
+    def add_wikipedia():
+        added = 0
+        for item in _read_wikipedia(subject):
+            url = item.get("url")
+            if not url or url in used:
+                continue
+            used.add(url)
+            candidates.append(item)
+            added += 1
+        if added:
+            log(f"Добавлены энциклопедические источники: {added}")
+        return added
+
+    try:
+        items = _read_google_news(subject)
+    except (_NoGoogleNewsResults, RuntimeError) as exc:
+        items = []
+        news_error = exc
+        log(f"{exc}; ищу энциклопедические источники")
+
+    if items:
+        try:
+            from googlenewsdecoder import gnewsdecoder
+        except ImportError:
+            raise RuntimeError(
+                "Не установлен googlenewsdecoder: прямые источники недоступны") from None
+        try:
+            decoded = gnewsdecoder([item["link"] for item in items], timeout=10)
+        except Exception as exc:
+            raise RuntimeError(
+                "Не удалось раскрыть ссылки Google News: "
+                f"{_safe_api_error(exc)[:500]}") from None
+        if not isinstance(decoded, list) or len(decoded) != len(items):
+            raise RuntimeError("Декодер Google News вернул некорректный ответ")
+        for item, result in zip(items, decoded):
+            if not isinstance(result, dict) or not result.get("success"):
+                continue
+            urls = _clean_source_urls([result.get("decoded_url")])
+            if not urls or urls[0] in used:
+                continue
+            used.add(urls[0])
+            candidates.append({**item, "url": urls[0]})
+
     if not candidates:
+        add_wikipedia()
+    if not candidates:
+        if news_error:
+            raise RuntimeError(
+                f"{news_error}; Википедия также не дал источников") from None
         raise RuntimeError("Google News не дал ни одной прямой ссылки на источник")
-    selected = _select_relevant_sources(subject, candidates)
+
+    try:
+        selected = _select_relevant_sources(subject, candidates)
+    except RuntimeError:
+        if not add_wikipedia():
+            raise
+        selected = _select_relevant_sources(subject, candidates)
     urls = _clean_source_urls([item["url"] for item in selected])
     if not urls:
         raise RuntimeError("Не осталось прямых релевантных источников")

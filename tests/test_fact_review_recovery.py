@@ -452,7 +452,7 @@ class FactReviewRecoveryTests(unittest.TestCase):
 
 
 class SourceResearchTests(unittest.TestCase):
-    def test_google_news_429_fails_closed_with_one_request(self):
+    def test_google_news_429_falls_back_and_fails_closed_without_sources(self):
         error = urllib.error.HTTPError(
             "https://news.google.com/rss/search", 429, "Too Many Requests", {},
             io.BytesIO(b'{"error":{"status":"RESOURCE_EXHAUSTED","message":"busy"}}'))
@@ -460,12 +460,13 @@ class SourceResearchTests(unittest.TestCase):
                           side_effect=error) as urlopen:
             with self.assertRaisesRegex(RuntimeError, "Google News RSS.*HTTP 429"):
                 gemini.research_sources("Тема", log=lambda _msg: None)
-        self.assertEqual(urlopen.call_count, 1)
+        self.assertEqual(urlopen.call_count, 2)
 
     def test_empty_google_news_feed_is_rejected(self):
         feed = b'<?xml version="1.0"?><rss><channel></channel></rss>'
         with patch.object(gemini.urllib.request, "urlopen",
-                          return_value=_response(feed)):
+                          return_value=_response(feed)), \
+             patch.object(gemini, "_read_wikipedia", return_value=[]):
             with self.assertRaisesRegex(RuntimeError, "не нашёл источники"):
                 gemini.research_sources("Тема", log=lambda _msg: None)
 
@@ -476,6 +477,7 @@ class SourceResearchTests(unittest.TestCase):
                     "decoded_url": "https://example.com/unrelated"}]
         with patch.object(gemini, "_read_google_news", return_value=items), \
              patch("googlenewsdecoder.gnewsdecoder", return_value=decoded), \
+             patch.object(gemini, "_read_wikipedia", return_value=[]), \
              patch.object(gemini, "_call", return_value='{"relevant": []}'):
             with self.assertRaisesRegex(RuntimeError, "релевантных источников"):
                 gemini.research_sources("Тема", log=lambda _msg: None)
@@ -501,12 +503,55 @@ class SourceResearchTests(unittest.TestCase):
         self.assertEqual(decoder.call_count, 1)
         self.assertFalse(select.call_args.kwargs.get("grounded", False))
 
+    def test_topic_queries_reduce_list_topic_to_subject_core(self):
+        queries = gemini._topic_search_queries(
+            "10 фактов о человеческом мозге, которые вас удивят")
+        self.assertIn("человеческом мозге", queries)
+        hedgehog_queries = gemini._topic_search_queries(
+            "Ёжики: почему они фыркают, носят яблоки (нет) "
+            "и засыпают в неудачных местах")
+        self.assertIn("Ёжики", hedgehog_queries)
+
+    def test_empty_news_uses_encyclopedic_fallback(self):
+        wiki = [{"title": "Человеческий мозг", "source": "Википедия",
+                 "link": "https://ru.wikipedia.org/wiki/Человеческий_мозг",
+                 "url": "https://ru.wikipedia.org/wiki/Человеческий_мозг"}]
+        with patch.object(
+                gemini, "_read_google_news",
+                side_effect=gemini._NoGoogleNewsResults(
+                    "Google News не нашёл источники по теме")), \
+             patch.object(gemini, "_read_wikipedia", return_value=wiki), \
+             patch.object(gemini, "_call", return_value='{"relevant": [0]}'):
+            urls = gemini.research_sources(
+                "10 фактов о человеческом мозге", log=lambda _msg: None)
+        self.assertEqual(urls, [wiki[0]["url"]])
+
+    def test_irrelevant_news_is_supplemented_by_wikipedia_retry(self):
+        news = [{"title": "10 фактов о рыси", "source": "Example",
+                 "link": "https://news.google.com/rss/articles/one"}]
+        decoded = [{"success": True,
+                    "decoded_url": "https://example.com/lynx"}]
+        wiki = [{"title": "Человеческий мозг", "source": "Википедия",
+                 "link": "https://ru.wikipedia.org/wiki/Человеческий_мозг",
+                 "url": "https://ru.wikipedia.org/wiki/Человеческий_мозг"}]
+        with patch.object(gemini, "_read_google_news", return_value=news), \
+             patch("googlenewsdecoder.gnewsdecoder", return_value=decoded), \
+             patch.object(gemini, "_read_wikipedia", return_value=wiki), \
+             patch.object(gemini, "_call",
+                          side_effect=['{"relevant": []}',
+                                       '{"relevant": [1]}']) as select:
+            urls = gemini.research_sources(
+                "10 фактов о человеческом мозге", log=lambda _msg: None)
+        self.assertEqual(urls, [wiki[0]["url"]])
+        self.assertEqual(select.call_count, 2)
+
     def test_failed_decoding_is_not_replaced_by_google_news_redirects(self):
         items = [{"title": "Статья", "source": "Example",
                   "link": "https://news.google.com/rss/articles/one"}]
         with patch.object(gemini, "_read_google_news", return_value=items), \
              patch("googlenewsdecoder.gnewsdecoder",
                    return_value=[{"success": False, "message": "blocked"}]), \
+             patch.object(gemini, "_read_wikipedia", return_value=[]), \
              patch.object(gemini, "_call") as call:
             with self.assertRaisesRegex(RuntimeError, "ни одной прямой ссылки"):
                 gemini.research_sources("Тема", log=lambda _msg: None)
