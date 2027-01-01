@@ -889,46 +889,55 @@ def make_scene_plan(script, audio_seconds, log=print):
     if expected_items:
         prompt += ("\nРаспредели по отдельным сценам именно эти проверенные объекты: "
                    + json.dumps(expected_items, ensure_ascii=False))
-    try:
-        data = json.loads(_call(prompt, json_mode=True))
-        items = data if isinstance(data, list) else data.get("scenes", [])
-        scenes, total_words = [], 0
-        for s in items:
-            if not isinstance(s, dict):
-                continue
-            text = (s.get("text") or "").strip()
-            qs = [q.strip() for q in s.get("queries", [])
-                  if isinstance(q, str) and q.strip()]
-            ts = [t.strip().lower() for t in s.get("must_tags", [])
-                  if isinstance(t, str) and t.strip()]
-            if not text or not qs:
-                continue
-            w = len(text.split())
-            total_words += w
-            scenes.append({"text": text, "words": w,
-                           "queries": qs[:3], "must_tags": ts[:2],
-                           "item": str(s.get("item") or "").strip()})
-        if len(scenes) < 3 or not total_words:
-            return []
-        if expected_count:
-            items = [s["item"] for s in scenes if s["item"]]
-            unique = {re.sub(r"[^\w]+", "", item, flags=re.UNICODE).casefold()
-                      for item in items}
-            expected_unique = {
-                re.sub(r"[^\w]+", "", item, flags=re.UNICODE).casefold()
-                for item in expected_items}
-            if (len(items) != expected_count or len(unique) != expected_count
-                    or (expected_items and unique != expected_unique)):
-                log(f"План сцен отклонён: выделено {len(unique)} объектов вместо "
-                    f"{expected_count} либо изменены их названия")
+    base_prompt = prompt
+    feedback = ""
+    for attempt in range(2):
+        try:
+            data = json.loads(_call(base_prompt + feedback, json_mode=True))
+            items = data if isinstance(data, list) else data.get("scenes", [])
+            scenes, total_words = [], 0
+            for s in items:
+                if not isinstance(s, dict):
+                    continue
+                text = (s.get("text") or "").strip()
+                qs = [q.strip() for q in s.get("queries", [])
+                      if isinstance(q, str) and q.strip()]
+                ts = [t.strip().lower() for t in s.get("must_tags", [])
+                      if isinstance(t, str) and t.strip()]
+                if not text or not qs:
+                    continue
+                w = len(text.split())
+                total_words += w
+                scenes.append({"text": text, "words": w,
+                               "queries": qs[:3], "must_tags": ts[:2],
+                               "item": str(s.get("item") or "").strip()})
+            if len(scenes) < 3 or not total_words:
                 return []
-        for s in scenes:
-            s["duration"] = max(2.5, audio_seconds * s["words"] / total_words)
-        log(f"План сцен: {len(scenes)} сцен")
-        return scenes
-    except Exception as e:
-        log(f"Gemini план сцен не удался: {e}")
-        return []
+            if expected_count:
+                items = [s["item"] for s in scenes if s["item"]]
+                unique = {re.sub(r"[^\w]+", "", item, flags=re.UNICODE).casefold()
+                          for item in items}
+                expected_unique = {
+                    re.sub(r"[^\w]+", "", item, flags=re.UNICODE).casefold()
+                    for item in expected_items}
+                if (len(items) != expected_count or len(unique) != expected_count
+                        or (expected_items and unique != expected_unique)):
+                    log(f"План сцен отклонён: выделено {len(unique)} объектов вместо "
+                        f"{expected_count} либо изменены их названия")
+                    feedback = (
+                        f"\nВ прошлом ответе получилось {len(unique)} объектов вместо "
+                        f"{expected_count}. Каждый из {expected_count} объектов текста "
+                        "обязан получить отдельную сцену с заполненным item; не объединяй "
+                        "и не пропускай объекты, названия копируй из текста.")
+                    continue
+            for s in scenes:
+                s["duration"] = max(2.5, audio_seconds * s["words"] / total_words)
+            log(f"План сцен: {len(scenes)} сцен")
+            return scenes
+        except Exception as e:
+            log(f"Gemini план сцен не удался: {e}")
+            return []
+    return []
 
 
 def metadata_issues(subject, meta):

@@ -378,9 +378,17 @@ def _video_sources():
     return sources
 
 
+# Источники, которые ищут по самой фразе сцены (полнотекстовый поиск).
+# Их выдача уже релевантна запросу, поэтому повторное требование must_tags
+# и главного объекта темы отсекало годные материалы (Apollo для «Сияния»).
+QUERY_DRIVEN_PROVIDERS = {"wikimedia", "archive", "nasa"}
+
+
 def _video_candidates(hits, tag_words, want_portrait, seen_ids,
                       required_tags=None, scene=None):
-    """Отфильтрованные кандидаты видео из нормализованных источников."""
+    """Отфильтрованные кандидаты видео из нормализованных источников.
+    Поисковым источникам достаточно правил расшифровки; стоки с вольными
+    тегами проходят строгую проверку сцены и главного объекта."""
     out = []
     for hit in hits:
         vid = hit.get("id")
@@ -388,12 +396,17 @@ def _video_candidates(hits, tag_words, want_portrait, seen_ids,
             continue
         seen_ids.add(vid)
         tags = (hit.get("tags") or "").lower()
+        query_driven = hit.get("provider") in QUERY_DRIVEN_PROVIDERS
         if scene is not None:
-            if not _scene_matches(tags, scene):
+            if query_driven:
+                if not _disambiguation_ok(tags, scene):
+                    continue
+            elif not _scene_matches(tags, scene):
                 continue
         elif tag_words and not _has_any_tag(tags, tag_words):
             continue
-        if required_tags and not _has_required_subject(tags, required_tags):
+        if (required_tags and not query_driven
+                and not _has_required_subject(tags, required_tags)):
             continue
         if hit.get("duration", 10) < 3:
             continue
@@ -491,8 +504,10 @@ def _visual_word_hit(haystack, word):
     return bool(prefix and re.search(r"\b" + re.escape(prefix), haystack))
 
 
-def _scene_matches(tags, scene):
-    """Теги должны подтверждать именно сцену; общего слова недостаточно."""
+def _disambiguation_ok(tags, scene):
+    """Правила «сигнал Вау против железной дороги» применяются всегда.
+    Возвращает False при отбраковке; "accept", когда правило само подтвердило
+    кандидата (тогда must_tags не нужны); True, если правило не сработало."""
     tags = _normalise_tags(tags)
     source = _normalise_tags(" ".join(
         [str(scene.get("text") or "")] + list(scene.get("queries") or [])))
@@ -501,7 +516,20 @@ def _scene_matches(tags, scene):
             if any(_normalise_tags(term) in tags for term in rule["reject"]):
                 return False
             if rule.get("accept"):
-                return any(_normalise_tags(term) in tags for term in rule["accept"])
+                return ("accept" if any(
+                    _normalise_tags(term) in tags for term in rule["accept"])
+                    else False)
+    return True
+
+
+def _scene_matches(tags, scene):
+    """Теги должны подтверждать именно сцену; общего слова недостаточно."""
+    verdict = _disambiguation_ok(tags, scene)
+    if not verdict:
+        return False
+    if verdict == "accept":
+        return True
+    tags = _normalise_tags(tags)
     required = []
     for word in scene.get("must_tags") or []:
         word = _normalise_tags(word)
@@ -836,10 +864,20 @@ def _fetch_photos(queries, tag_words, dest_dir, aspect="9:16", required_tags=Non
     seen = set()
     paths, total = [], 0.0
     for provider, search in _photo_sources():
+        if provider in _dead_providers:
+            continue
         candidates = []
         for q in queries:
             try:
                 hits = search(q, per_page=30, portrait=want_portrait)
+            except urllib.error.HTTPError as e:
+                if e.code in BAN_HTTP:
+                    _dead_providers.add(provider)
+                    log(f"  {provider}: недоступен (HTTP {e.code}); "
+                        "источник отключён до конца запуска")
+                    break
+                log(f"  {provider}: поиск '{q}' не удался: {e}")
+                continue
             except Exception as e:
                 log(f"  {provider}: поиск '{q}' не удался: {e}")
                 continue

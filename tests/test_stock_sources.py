@@ -279,5 +279,98 @@ class VideoCandidateFilterTests(unittest.TestCase):
         self.assertEqual(out[0]["_score"], 0)
 
 
+class PhotoDeadProviderTests(unittest.TestCase):
+    """Фотоцепочка получает тот же бан, что и видео: умерший Openverse
+    (HTTP 401 на всё) не должен превращаться в 429-шторм на каждой сцене."""
+
+    def setUp(self):
+        stock_fetch._dead_providers.clear()
+        self.addCleanup(stock_fetch._dead_providers.clear)
+        self.tmp = tempfile.mkdtemp()
+
+    def test_photo_provider_banned_after_401_and_skipped(self):
+        broken = MagicMock(side_effect=_http_error(401))
+        with patch.object(stock_fetch, "_photo_sources",
+                          return_value=[("Openverse", broken)]):
+            paths, total = stock_fetch._fetch_photos(
+                ["q1", "q2"], ["apollo"], self.tmp, log=lambda _m: None)
+        self.assertEqual((paths, total), ([], 0.0))
+        self.assertEqual(broken.call_count, 1)
+        self.assertIn("Openverse", stock_fetch._dead_providers)
+        # повторный заход (следующая сцена) провайдера уже не дёргает
+        with patch.object(stock_fetch, "_photo_sources",
+                          return_value=[("Openverse", broken)]):
+            stock_fetch._fetch_photos(["q3"], ["apollo"], self.tmp,
+                                      log=lambda _m: None)
+        self.assertEqual(broken.call_count, 1)
+
+    def test_photo_provider_banned_after_429(self):
+        broken = MagicMock(side_effect=_http_error(429))
+        with patch.object(stock_fetch, "_photo_sources",
+                          return_value=[("Openverse", broken)]):
+            stock_fetch._fetch_photos(["q1", "q2"], ["apollo"], self.tmp,
+                                      log=lambda _m: None)
+        self.assertEqual(broken.call_count, 1)
+        self.assertIn("Openverse", stock_fetch._dead_providers)
+
+    def test_photo_chain_continues_with_next_provider(self):
+        broken = MagicMock(side_effect=_http_error(401))
+        working = MagicMock(return_value=[{
+            "id": "w1", "url": "https://img.test/w1.jpg",
+            "tags": "apollo 11 moon", "width": 800, "height": 1200,
+            "provider": "wikimedia", "credit": "c"}])
+        sources = [("Openverse", broken), ("Wikimedia Commons", working)]
+        with patch.object(stock_fetch, "_photo_sources",
+                          return_value=sources), \
+             patch.object(stock_fetch, "_photo_to_clip",
+                          return_value=os.path.join(self.tmp, "clip.mp4")):
+            paths, total = stock_fetch._fetch_photos(
+                ["q1"], ["apollo"], self.tmp, log=lambda _m: None)
+        self.assertEqual(broken.call_count, 1)
+        self.assertEqual(working.call_count, 1)
+        self.assertEqual(len(paths), 1)
+        self.assertGreater(total, 0)
+
+
+class QueryDrivenLeniencyTests(unittest.TestCase):
+    """Поисковые источники (archive/nasa/wikimedia) выдают результаты уже по
+    фразе сцены: повторное требование must_tags и главного объекта темы их
+    не душит. Правила расшифровки действуют и на них."""
+
+    def _scene(self):
+        return {"text": "Аполлон-11 совершает посадку на Луну",
+                "queries": ["apollo 11 moonwalk"], "must_tags": ["apollo"],
+                "item": ""}
+
+    def test_query_driven_hit_survives_without_stock_tags(self):
+        hit = stock_fetch._video("archive", "a1", "https://v.test/a.mp4",
+                                 720, 1280, 10, "nasa apollo 11 moonwalk", "c")
+        out = stock_fetch._video_candidates(
+            [hit], ["moon"], True, set(), required_tags=["hotel"],
+            scene=self._scene())
+        self.assertEqual([item["id"] for item in out], ["archive_a1"])
+
+    def test_stock_hit_still_needs_subject_tags(self):
+        hit = stock_fetch._video("pixabay", "s1", "https://v.test/s.mp4",
+                                 720, 1280, 10, "nasa apollo 11 moonwalk", "c")
+        out = stock_fetch._video_candidates(
+            [hit], ["moon"], True, set(), required_tags=["hotel"],
+            scene=self._scene())
+        self.assertEqual(out, [])  # required_tags для стоков сохранён
+
+    def test_disambiguation_still_applies_to_query_driven(self):
+        scene = {"text": "Сигнал «Вау!» поймал радиотелескоп",
+                 "queries": ["wow signal"], "must_tags": ["telescope"],
+                 "item": ""}
+        bad = stock_fetch._video("archive", "b1", "https://v.test/b.mp4",
+                                 720, 1280, 10, "railway signal system", "c")
+        good = stock_fetch._video("archive", "b2", "https://v.test/b2.mp4",
+                                  720, 1280, 10,
+                                  "big ear radio telescope wow", "c")
+        out = stock_fetch._video_candidates([bad, good], [], True, set(),
+                                            scene=scene)
+        self.assertEqual([item["id"] for item in out], ["archive_b2"])
+
+
 if __name__ == "__main__":
     unittest.main()
