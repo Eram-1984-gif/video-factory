@@ -142,11 +142,41 @@ def _parse_list_script(raw, expected_count):
         key = re.sub(r"[^\w]+", "", item, flags=re.UNICODE).casefold()
         if not key or key in seen:
             raise ValueError("объекты списка не должны повторяться")
-        if item.casefold() not in script.casefold():
-            raise ValueError(f"название «{item}» из items отсутствует дословно в script")
+        if not _item_in_text(item, script):
+            raise ValueError(f"название «{item}» из items отсутствует в script "
+                             "даже с учётом склонения")
         seen.add(key)
         cleaned.append(item)
     return script.strip(), cleaned
+
+
+def _word_root(word):
+    """Начало слова, устойчивое к склонению: «отель»→«отел» («в отеле»),
+    «семья»→«семь» («семьёй»). Короткие слова возвращаются целиком."""
+    word = re.sub(r"[^\w]+", "", word, flags=re.UNICODE).casefold()
+    if len(word) <= 4:
+        return word
+    return word[:max(4, len(word) - 3)]
+
+
+def _item_in_text(item, text):
+    """Название объекта есть в тексте, если каждое его значимое слово
+    встречается с тем же корнем: склонение названия не считается потерей
+    («отеле Стэнли» подтверждает «отель Стэнли»), а выдуманное или
+    искажённое слово («магкая» вместо «мягкой») — по-прежнему отклоняется."""
+    roots = []
+    for word in str(item).split():
+        plain = re.sub(r"[^\w]+", "", word, flags=re.UNICODE)
+        if len(plain) >= 3:
+            roots.append(_word_root(plain))
+    if not roots:
+        return str(item).casefold() in str(text).casefold()
+    script_words = re.findall(r"\w+", str(text).casefold(), flags=re.UNICODE)
+    for root in roots:
+        if not any(len(w) - len(root) <= 3 and w.startswith(root)
+                   for w in script_words):
+            return False
+    return True
 
 
 def _safe_api_error(exc, key=""):
@@ -717,7 +747,7 @@ def make_script(subject, style, kind="shorts", log=print):
     def check(text):
         issues = script_fact_issues(subject, text)
         missing = [item for item in list_items
-                   if item.casefold() not in text.casefold()]
+                   if not _item_in_text(item, text)]
         if missing:
             issues = list(issues) + [
                 "После редактирования из списка потеряны объекты: " + ", ".join(missing)]
@@ -862,7 +892,7 @@ def make_script(subject, style, kind="shorts", log=print):
             if len(combined.split()) < min_words:
                 raise RuntimeError("собранный текст всё ещё слишком короткий")
             missing = [item for item in list_items
-                       if item.casefold() not in combined.casefold()]
+                       if not _item_in_text(item, combined)]
             if missing:
                 raise RuntimeError("в собранном тексте потеряны объекты: "
                                    + ", ".join(missing))
@@ -975,11 +1005,13 @@ def make_scene_plan(script, audio_seconds, log=print):
                 items = [s["item"] for s in scenes if s["item"]]
                 unique = {re.sub(r"[^\w]+", "", item, flags=re.UNICODE).casefold()
                           for item in items}
-                expected_unique = {
-                    re.sub(r"[^\w]+", "", item, flags=re.UNICODE).casefold()
-                    for item in expected_items}
+                # Названия сопоставляются с учётом склонения: «отеле Стэнли»
+                # в сцене засчитывает «отель Стэнли» из проверенного списка.
+                covered = all(
+                    any(_item_in_text(expected, item) for item in items)
+                    for expected in expected_items)
                 if (len(items) != expected_count or len(unique) != expected_count
-                        or (expected_items and unique != expected_unique)):
+                        or (expected_items and not covered)):
                     log(f"План сцен отклонён: выделено {len(unique)} объектов вместо "
                         f"{expected_count} либо изменены их названия")
                     feedback = (

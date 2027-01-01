@@ -26,6 +26,52 @@ class ContentQualityTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "повторяться"):
             gemini._parse_list_script(duplicate, 2)
 
+    def test_list_items_match_despite_russian_inflection(self):
+        # Названия из items могут стоять в тексте в другом падеже —
+        # это не потеря объекта (падение Movies: «отеле Стэнли» vs «отель Стэнли»).
+        payload = json.dumps({
+            "script": "История семьи в отеле Стэнли. О кровоснабжении мозга "
+                      "и его нейронах рассказываем дальше. "
+                      + "Достоверные подробности. " * 10,
+            "items": ["семья", "отель Стэнли", "кровоснабжение"],
+        }, ensure_ascii=False)
+        script, items = gemini._parse_list_script(payload, 3)
+        self.assertEqual(items, ["семья", "отель Стэнли", "кровоснабжение"])
+
+    def test_list_items_reject_hallucinated_and_misspelled_names(self):
+        with self.assertRaisesRegex(ValueError, "Уилл Смит"):
+            gemini._parse_list_script(json.dumps({
+                "script": "Теории о фильме с Джеком Николсоном и Шелли Дювалл. "
+                          + "Достоверная деталь. " * 10,
+                "items": ["Уилл Смит", "Джек Николсон"],
+            }, ensure_ascii=False), 2)
+        with self.assertRaisesRegex(ValueError, "магкая"):
+            gemini._parse_list_script(json.dumps({
+                "script": "Мягкая оболочка мозга защищает его. "
+                          + "Достоверная деталь. " * 10,
+                "items": ["магкая оболочка", "мозг"],
+            }, ensure_ascii=False), 2)
+
+    def test_item_in_text_matches_word_roots(self):
+        self.assertTrue(gemini._item_in_text("отель Стэнли", "мы в отеле Стэнли"))
+        self.assertTrue(gemini._item_in_text("семья", "своей семьёй"))
+        self.assertFalse(gemini._item_in_text("семья", "о семинаре и встрече"))
+        self.assertFalse(gemini._item_in_text("Уилл Смит", "Джек Николсон играет"))
+
+    def test_scene_plan_accepts_inflected_item_names(self):
+        scenes = [
+            {"text": "Вступление", "queries": ["film set"], "must_tags": ["film"], "item": ""},
+            {"text": "Семья Торренс", "queries": ["hotel corridor"], "must_tags": ["hotel"], "item": "семье"},
+            {"text": "Отель", "queries": ["empty hotel"], "must_tags": ["hotel"], "item": "отеле Стэнли"},
+            {"text": "Финал", "queries": ["cinema"], "must_tags": ["cinema"], "item": ""},
+        ]
+        structured = gemini.ScriptText(
+            "Две истории. Семья Торренс в отеле Стэнли. Финал.",
+            2, ["семья", "отель Стэнли"])
+        with patch.object(gemini, "_call", return_value=json.dumps(scenes, ensure_ascii=False)):
+            result = gemini.make_scene_plan(structured, 50, log=lambda _m: None)
+        self.assertEqual(len(result), 4)
+
     def test_list_generation_uses_json_and_rejects_wrong_count(self):
         complete = json.dumps({
             "script": "«Ворон» и «Рассвет». " + "Достоверная деталь. " * 35,
