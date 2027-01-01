@@ -120,6 +120,67 @@ class FactReviewRecoveryTests(unittest.TestCase):
             "Первое безопасное предложение. Последнее безопасное предложение.")
         self.assertEqual(removed, ["Учёные доказали невозможный факт"])
 
+    def test_protected_list_item_sentence_is_not_removed(self):
+        script = ("Глюкоза в крови питает мозг. "
+                  "Безопасное предложение без замечаний.")
+        issues = [{"quote": "питает мозг",
+                   "problem": "Спорная формулировка",
+                   "fix": "Переформулировать"}]
+        cleaned, removed = gemini._remove_rejected_sentences(
+            script, issues, protected=["Глюкоза в крови"])
+        self.assertEqual(cleaned, script)
+        self.assertEqual(removed, [])
+
+    def test_grammar_notes_do_not_block_script_review(self):
+        with patch.object(gemini, "_call", return_value='{"issues": []}') as call:
+            self.assertEqual(gemini.review_script("Тема", "Верный текст"), [])
+        prompt = call.call_args.args[0]
+        self.assertIn("Проверь достоверность, а не стиль", prompt)
+        self.assertIn(
+            "Грамматические, пунктуационные и стилистические замечания "
+            "не блокируют сценарий", prompt)
+        self.assertIn("помести их в notes", prompt)
+
+    def test_list_item_review_issue_goes_to_correction_not_cleanup(self):
+        first_script = (
+            "В этом списке представлен такие объекты как Глюкоза в крови. "
+            + "Мозг использует её как главный источник энергии. " * 6
+            + "Нейроны мозга передают сигналы через синапсы. "
+            + "Каждый импульс помогает памяти и вниманию работать точнее. " * 3)
+        second_script = (
+            "В этом списке представлены такие объекты как Глюкоза в крови. "
+            + "Мозг использует её как главный источник энергии. " * 6
+            + "Нейроны мозга передают сигналы через синапсы. "
+            + "Каждый импульс помогает памяти и вниманию работать точнее. " * 3)
+        issue = {"quote": "представлен такие объекты",
+                 "problem": "Грамматическая ошибка",
+                 "fix": "представлены такие объекты"}
+        first_raw = json.dumps(
+            {"script": first_script,
+             "items": ["Глюкоза в крови", "Нейроны мозга"]},
+            ensure_ascii=False)
+        second_raw = json.dumps(
+            {"script": second_script,
+             "items": ["Глюкоза в крови", "Нейроны мозга"]},
+            ensure_ascii=False)
+        with patch.object(
+                gemini, "research_sources",
+                return_value=["https://example.com/brain"]), \
+             patch.object(gemini, "_call",
+                          side_effect=[first_raw, second_raw]) as call, \
+             patch.object(gemini, "review_script",
+                          side_effect=[[issue], []]) as review:
+            result = gemini.make_script(
+                "2 факта о мозге", "Стиль", log=lambda _msg: None)
+        self.assertEqual(result, second_script.strip())
+        self.assertEqual(result.items, ["Глюкоза в крови", "Нейроны мозга"])
+        self.assertEqual(call.call_count, 2)
+        self.assertEqual(review.call_count, 2)
+        retry_prompt = call.call_args_list[1].args[0]
+        self.assertIn("Отредактируй только прежний текст", retry_prompt)
+        self.assertIn(first_script.strip(), retry_prompt)
+        self.assertIn("Глюкоза в крови", retry_prompt)
+
     def test_cleaned_script_is_rechecked_without_second_generation(self):
         safe_before = "Капибары живут рядом с водой. " * 12
         bad = "Учёные доказали невозможный факт о сердцебиении."
