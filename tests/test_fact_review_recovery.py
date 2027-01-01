@@ -2,6 +2,7 @@ import io
 import json
 import unittest
 import urllib.error
+import urllib.parse
 from unittest.mock import patch
 
 from pipeline import gemini
@@ -581,6 +582,67 @@ class SourceResearchTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "релевантных источников"):
                 gemini.research_sources(
                     "10 фактов о человеческом мозге", log=lambda _msg: None)
+
+    def test_wikipedia_skips_literal_garbage_and_uses_keyword_results(self):
+        garbage = {"query": {"search": [
+            {"title": "Абстрактная алгебра"},
+            {"title": "Теория чисел"},
+        ]}}
+        gold = {"query": {"search": [
+            {"title": "Мозг человека"},
+            {"title": "Нейрон"},
+        ]}}
+
+        def fake_urlopen(req, timeout=15):
+            query = urllib.parse.parse_qs(
+                urllib.parse.urlparse(req.full_url).query)
+            search = query.get("srsearch", [""])[0]
+            payload = garbage if search.startswith("10 фактов") else gold
+            return _response(json.dumps(payload).encode("utf-8"))
+
+        with patch.object(gemini.urllib.request, "urlopen",
+                          side_effect=fake_urlopen):
+            items = gemini._read_wikipedia(
+                "10 фактов о человеческом мозге, которые вас удивят")
+        self.assertEqual([item["title"] for item in items], ["Мозг человека"])
+
+    def test_wikipedia_without_keyword_match_returns_empty(self):
+        garbage = {"query": {"search": [{"title": "Абстрактная алгебра"}]}}
+        payload = json.dumps(garbage).encode("utf-8")
+        with patch.object(gemini.urllib.request, "urlopen",
+                          return_value=_response(payload)):
+            items = gemini._read_wikipedia(
+                "10 фактов о человеческом мозге")
+        self.assertEqual(items, [])
+
+    def test_research_survives_wikipedia_literal_garbage(self):
+        news = [{"title": "10 фактов о рыси", "source": "Example",
+                 "link": "https://news.google.com/rss/articles/one"}]
+        decoded = [{"success": True,
+                    "decoded_url": "https://example.com/lynx"}]
+        garbage = {"query": {"search": [{"title": "Абстрактная алгебра"}]}}
+        gold = {"query": {"search": [{"title": "Мозг человека"}]}}
+
+        def fake_urlopen(req, timeout=15):
+            query = urllib.parse.parse_qs(
+                urllib.parse.urlparse(req.full_url).query)
+            search = query.get("srsearch", [""])[0]
+            payload = garbage if search.startswith("10 фактов") else gold
+            return _response(json.dumps(payload).encode("utf-8"))
+
+        with patch.object(gemini, "_read_google_news", return_value=news), \
+             patch("googlenewsdecoder.gnewsdecoder", return_value=decoded), \
+             patch.object(gemini.urllib.request, "urlopen",
+                          side_effect=fake_urlopen), \
+             patch.object(gemini, "_call",
+                          side_effect=['{"relevant": []}',
+                                       '{"relevant": []}']) as select:
+            urls = gemini.research_sources(
+                "10 фактов о человеческом мозге", log=lambda _msg: None)
+        expected = ("https://ru.wikipedia.org/wiki/"
+                    + urllib.parse.quote("Мозг_человека"))
+        self.assertEqual(urls, [expected])
+        self.assertEqual(select.call_count, 2)
 
     def test_failed_decoding_is_not_replaced_by_google_news_redirects(self):
         items = [{"title": "Статья", "source": "Example",
