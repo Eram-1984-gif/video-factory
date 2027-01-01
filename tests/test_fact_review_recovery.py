@@ -379,6 +379,33 @@ class FactReviewRecoveryTests(unittest.TestCase):
                     "Проверь факт", tries=1, grounded=True,
                     source_urls=self.sources)
 
+    def test_grounded_fallback_repeats_with_sources_when_metadata_missing(self):
+        with patch.object(
+                gemini, "_call",
+                side_effect=[
+                    RuntimeError("Gemini недоступен: Gemini ответил без "
+                                 "подтверждённого чтения источников URL context"),
+                    "Готовый текст",
+                ]) as call:
+            result = gemini._call_with_source_fallback(
+                "Промпт", grounded=True, source_urls=self.sources,
+                log=lambda _msg: None)
+        self.assertEqual(result, "Готовый текст")
+        self.assertEqual(call.call_count, 2)
+        self.assertTrue(call.call_args_list[0].kwargs["grounded"])
+        self.assertNotIn("grounded", call.call_args_list[1].kwargs)
+        self.assertIn(self.sources[0], call.call_args_list[1].args[0])
+
+    def test_grounded_fallback_reraises_other_gemini_errors(self):
+        with patch.object(
+                gemini, "_call",
+                side_effect=RuntimeError("Gemini недоступен: HTTP 500")) as call:
+            with self.assertRaisesRegex(RuntimeError, "HTTP 500"):
+                gemini._call_with_source_fallback(
+                    "Промпт", grounded=True, source_urls=self.sources,
+                    log=lambda _msg: None)
+        call.assert_called_once()
+
     def test_transient_review_failure_rechecks_same_script(self):
         script = "Полный вариант сценария. " * 65
         with patch.object(gemini, "_call", return_value=script) as call, \
