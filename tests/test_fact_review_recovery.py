@@ -26,6 +26,7 @@ def _response(payload):
 
 class FactReviewRecoveryTests(unittest.TestCase):
     def setUp(self):
+        gemini._URL_CONTEXT_OK = True
         self.sources = ["https://example.com/verified-article"]
         patcher = patch.object(gemini, "research_sources", return_value=self.sources)
         self.research = patcher.start()
@@ -395,6 +396,14 @@ class FactReviewRecoveryTests(unittest.TestCase):
         self.assertTrue(call.call_args_list[0].kwargs["grounded"])
         self.assertNotIn("grounded", call.call_args_list[1].kwargs)
         self.assertIn(self.sources[0], call.call_args_list[1].args[0])
+        with patch.object(gemini, "_call", return_value="Второй текст") as second:
+            again = gemini._call_with_source_fallback(
+                "Другой промпт", grounded=True, source_urls=self.sources,
+                log=lambda _msg: None)
+        self.assertEqual(again, "Второй текст")
+        second.assert_called_once()
+        self.assertNotIn("grounded", second.call_args.kwargs)
+        self.assertIn(self.sources[0], second.call_args.args[0])
 
     def test_grounded_fallback_reraises_other_gemini_errors(self):
         with patch.object(
