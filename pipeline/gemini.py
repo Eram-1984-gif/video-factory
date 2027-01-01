@@ -463,6 +463,27 @@ def _call(prompt, json_mode=False, tries=3, grounded=False, source_urls=None):
     raise RuntimeError(f"Gemini недоступен ({model}): {last}")
 
 
+def _call_with_source_fallback(prompt, json_mode=False, grounded=False,
+                               source_urls=None, log=print):
+    """Grounded-вызов с мягким резервом: если API ответил без метаданных
+    URL context, повторяем без инструмента, но с теми же URL в тексте."""
+    if not grounded:
+        return _call(prompt, json_mode=json_mode)
+    try:
+        return _call(prompt, json_mode=json_mode, grounded=True,
+                     source_urls=source_urls)
+    except RuntimeError as exc:
+        if "без подтверждённого чтения источников URL context" not in str(exc):
+            raise
+        urls = _clean_source_urls(source_urls)
+        log("Gemini не подтвердил чтение URL context; повторяю запрос "
+            "с теми же источниками без grounded-режима")
+        prompt += ("\n\nURL context не подтвердил чтение. Сверяй конкретные "
+                   "детали с этими источниками и не выдумывай вне их:\n"
+                   + "\n".join(urls))
+        return _call(prompt, json_mode=json_mode)
+
+
 def script_fact_issues(subject, script):
     """Детерминированный барьер для подтверждённых ошибок и выдуманных сенсаций."""
     text = str(script or "").lower()
@@ -602,7 +623,7 @@ def review_script(subject, script, return_details=False, source_urls=None):
     review_prompt = prompt
     for _ in range(3):
         try:
-            data = _parse_review_json(_call(
+            data = _parse_review_json(_call_with_source_fallback(
                 review_prompt, json_mode=True, grounded=True,
                 source_urls=source_urls))
             items = [_review_issue(x, script) for x in data["issues"]]
@@ -716,7 +737,7 @@ def make_script(subject, style, kind="shorts", log=print):
                     "только достоверные сведения и набери полную длину за счёт других "
                     "проверяемых фактов по теме. Не повторяй отвергнутые утверждения.")
             prompt += "\nОбязательно устрани замечания:\n" + correction
-        raw = _call(
+        raw = _call_with_source_fallback(
             prompt, json_mode=bool(expected_count), grounded=True,
             source_urls=source_urls).strip()
         if expected_count:
@@ -807,7 +828,7 @@ def make_script(subject, style, kind="shorts", log=print):
                     part_prompt += ("\nВ этой части раскрой только следующие объекты "
                                     "из уже проверенного списка, сохраняя их названия "
                                     "дословно: " + json.dumps(assigned, ensure_ascii=False))
-                part = _call(
+                part = _call_with_source_fallback(
                     part_prompt, grounded=True, source_urls=source_urls).strip()
                 if len(part.split()) < 80:
                     raise RuntimeError(
