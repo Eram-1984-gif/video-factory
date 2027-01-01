@@ -177,7 +177,8 @@
       "id": "sci-001",
       "category": "science",
       "subject": "10 фактов о человеческом мозге, которые вас удивят",
-      "used": false
+      "used": true,
+      "used_at": "2027-01-01 18:29"
     },
     {
       "id": "sci-002",
