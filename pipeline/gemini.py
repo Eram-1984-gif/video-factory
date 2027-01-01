@@ -67,6 +67,20 @@ def _topic_search_queries(subject):
     return queries
 
 
+def _topic_keywords(subject):
+    """Ключевые слова предметного ядра темы для детерминированного резерва."""
+    text = re.sub(r"\[[^]]+\]", " ", str(subject or ""))
+    numbers = "|".join(map(re.escape, _LIST_NUMBERS))
+    core = re.sub(
+        rf"(?<![\w-])(?:\d{{1,2}}|{numbers})(?=\s+[a-zа-яё])", " ",
+        text, flags=re.IGNORECASE)
+    keywords = []
+    for word in re.findall(r"[a-zа-яё]+", core.lower()):
+        if len(word) > 2 and word not in _TOPIC_STOPWORDS and word not in keywords:
+            keywords.append(word)
+    return keywords
+
+
 class _NoGoogleNewsResults(LookupError):
     """RSS доступен, но по этой вечной теме нет новостной выдачи."""
 
@@ -240,6 +254,25 @@ def _read_wikipedia(subject):
     return items[:WIKIPEDIA_CANDIDATES]
 
 
+def _accept_encyclopedic_sources(subject, candidates):
+    """Принимает энциклопедические источники по корням ключевых слов темы,
+    когда Gemini-отбор дважды отклонил всех кандидатов."""
+    roots = []
+    for word in _topic_keywords(subject):
+        root = word[:max(4, len(word) - 2)]
+        if root not in roots:
+            roots.append(root)
+    accepted = []
+    for item in candidates:
+        if item.get("source") != "Википедия":
+            continue
+        text = (str(item.get("title", "")) + " "
+                + str(item.get("url", ""))).lower()
+        if any(root in text for root in roots):
+            accepted.append(item)
+    return accepted[:2]
+
+
 def _select_relevant_sources(subject, candidates):
     """Отбирает статьи по заголовкам, не придумывая и не проверяя факты."""
     listing = [
@@ -335,7 +368,14 @@ def research_sources(subject, log=print):
     except RuntimeError:
         if not add_wikipedia():
             raise
-        selected = _select_relevant_sources(subject, candidates)
+        try:
+            selected = _select_relevant_sources(subject, candidates)
+        except RuntimeError:
+            selected = _accept_encyclopedic_sources(subject, candidates)
+            if not selected:
+                raise
+            log("Gemini-отбор дважды не принял источники; "
+                "использую энциклопедические по ключевым словам темы")
     urls = _clean_source_urls([item["url"] for item in selected])
     if not urls:
         raise RuntimeError("Не осталось прямых релевантных источников")
