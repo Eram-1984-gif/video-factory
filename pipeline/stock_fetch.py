@@ -952,10 +952,31 @@ def make_scene_card(scene, dest_dir, aspect="9:16", index=0, total=None,
 
 
 def fetch_scene_clip(scene, dest_dir, used_ids=None, aspect="9:16", log=print,
-                     required_tags=None):
+                     required_tags=None, fallback=None):
     """Один клип строго под сцену и главный объект темы.
-    Видеоисточники по очереди → фотографии из цепочки источников.
-    None — ничего не подошло."""
+    Если строгий поиск пуст, повторяем его по главному объекту темы
+    (fallback = (queries, must_tags) от make_visual_queries): любой реальный
+    кадр главного объекта лучше текстовой карточки. None — ничего не подошло."""
+    clip = _fetch_scene_clip_once(scene, dest_dir, used_ids, aspect, log,
+                                  required_tags)
+    if clip:
+        return clip
+    queries, tags = fallback if fallback else ([], [])
+    if queries:
+        relaxed = dict(scene, queries=list(queries), must_tags=list(tags or []))
+        log(f"  сцена «{scene['text'][:45]}…» — строгий поиск пуст, "
+            "пробую кадры главного объекта темы")
+        clip = _fetch_scene_clip_once(relaxed, dest_dir, used_ids, aspect, log,
+                                      required_tags)
+        if clip:
+            return clip
+    log(f"  сцена «{scene['text'][:45]}…» — материалов во всех источниках не нашлось")
+    return None
+
+
+def _fetch_scene_clip_once(scene, dest_dir, used_ids, aspect, log, required_tags):
+    """Один проход: видеоисточники по очереди → фотографии из цепочки
+    источников. None — ничего не подошло."""
     os.makedirs(dest_dir, exist_ok=True)
     want_portrait = aspect == "9:16"
     seen = set()
@@ -993,7 +1014,6 @@ def fetch_scene_clip(scene, dest_dir, used_ids=None, aspect="9:16", log=print,
         need_seconds=PHOTO_SECONDS, prefix="scene", log=log, scene=scene)
     if photos:
         return photos[0]
-    log(f"  сцена «{scene['text'][:45]}…» — материалов во всех источниках не нашлось")
     return None
 
 

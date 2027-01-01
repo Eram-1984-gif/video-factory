@@ -59,6 +59,21 @@ class VisualQualityGateTests(unittest.TestCase):
         self.assertEqual(render.call_args.args[0],
                          [(["/tmp/real.mp4"], 5), (["/tmp/info.mp4"], 5)])
 
+    def test_topic_fallback_is_passed_to_scene_fetch(self):
+        scenes = _scenes(2)
+        patches = self._patches(scenes, ["/tmp/real.mp4", "/tmp/real.mp4"])
+        with patches[0], patches[1], patches[2], \
+             patch.object(run_daily.gemini, "make_visual_queries",
+                          return_value=(["human brain"], ["brain"])), \
+             patches[4], patches[5] as fetch, \
+             patch.object(run_daily.stock_fetch, "make_scene_card"), \
+             patch.object(run_daily.render, "render_scenes"):
+            run_daily.make_video(run_daily.CHANNELS["facts"], {"subject": "Тест"},
+                                 "shorts", "/tmp/work")
+        self.assertEqual(fetch.call_args.kwargs["required_tags"], ["brain"])
+        self.assertEqual(fetch.call_args.kwargs["fallback"],
+                         (["human brain"], ["brain"]))
+
     def test_infographics_have_short_labels_and_different_palettes(self):
         with tempfile.TemporaryDirectory() as folder:
             subtitles = []
@@ -84,6 +99,63 @@ class VisualQualityGateTests(unittest.TestCase):
         self.assertIn("СЦЕНА 1/4", subtitles[0])
         self.assertIn("СЦЕНА 2/4", subtitles[1])
         self.assertNotIn("вместо нормального визуального ряда", subtitles[0])
+
+
+class SceneFallbackTests(unittest.TestCase):
+    """Второй проход fetch_scene_clip по главному объекту темы."""
+
+    def _hit(self):
+        return {"id": "v1", "url": "https://example.test/v.mp4",
+                "provider": "pixabay", "tags": "brain, neurology, human",
+                "duration": 12, "width": 1280, "height": 720}
+
+    def _patches(self, fallback_queries):
+        def search(queries, per_page, collect, log):
+            if list(queries) == list(fallback_queries):
+                collect([self._hit()])
+        return (
+            patch.object(stock_fetch, "_search_video_sources", side_effect=search),
+            patch.object(stock_fetch, "_fetch_photos", return_value=([], 0.0)),
+            patch.object(stock_fetch, "_download", return_value=True),
+            patch.object(stock_fetch, "_brightness", return_value=None),
+        )
+
+    def test_fallback_finds_clip_of_main_subject(self):
+        scene = {"text": "Нейроны общаются электрическими импульсами",
+                 "queries": ["neuron synapse"], "must_tags": ["synapse"]}
+        patches = self._patches(["human brain"])
+        with tempfile.TemporaryDirectory() as folder, \
+             patches[0], patches[1], patches[2], patches[3]:
+            used = set()
+            clip = stock_fetch.fetch_scene_clip(
+                scene, folder, used, required_tags=["brain"],
+                fallback=(["human brain"], ["brain"]), log=lambda _m: None)
+        self.assertTrue(clip.endswith("scene_v1.mp4"))
+        self.assertIn("v1", used)
+
+    def test_fallback_returns_none_when_topic_search_also_empty(self):
+        scene = {"text": "Нейроны общаются электрическими импульсами",
+                 "queries": ["neuron synapse"], "must_tags": ["synapse"]}
+        patches = self._patches(["ничего не совпадёт"])
+        logs = []
+        with tempfile.TemporaryDirectory() as folder, \
+             patches[0], patches[1], patches[2], patches[3]:
+            clip = stock_fetch.fetch_scene_clip(
+                scene, folder, set(), required_tags=["brain"],
+                fallback=(["human brain"], ["brain"]), log=logs.append)
+        self.assertIsNone(clip)
+        self.assertTrue(any("не нашлось" in line for line in logs))
+
+    def test_without_fallback_scene_still_returns_none(self):
+        scene = {"text": "Нейроны общаются электрическими импульсами",
+                 "queries": ["neuron synapse"], "must_tags": ["synapse"]}
+        patches = self._patches(["human brain"])
+        with tempfile.TemporaryDirectory() as folder, \
+             patches[0], patches[1], patches[2], patches[3]:
+            clip = stock_fetch.fetch_scene_clip(
+                scene, folder, set(), required_tags=["brain"],
+                log=lambda _m: None)
+        self.assertIsNone(clip)
 
 
 class LongOnlyRecoveryTests(unittest.TestCase):
