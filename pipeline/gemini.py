@@ -537,14 +537,24 @@ def _review_issue_text(item, script):
     return _format_review_issue(_review_issue(item, script))
 
 
-def _remove_rejected_sentences(script, issues):
-    """Удаляет только предложения с отвергнутыми цитатами, остальное сохраняет."""
-    quotes = [issue["quote"] for issue in issues
-              if isinstance(issue, dict) and issue.get("quote") in script]
-    if not quotes:
-        return script.strip(), []
+def _remove_rejected_sentences(script, issues, protected=()):
+    """Удаляет только предложения с отвергнутыми цитатами, остальное сохраняет.
+    Предложение с объектом списка удалять нельзя: его потеря вернула бы ошибку
+    полноты, поэтому такая правка уходит в коррекцию следующей генерации."""
+    protected = [str(item).casefold() for item in protected or []
+                 if str(item).strip()]
     sentences = [part.strip() for part in
                  re.split(r"(?<=[.!?…])\s+", script.strip()) if part.strip()]
+    quotes = []
+    for issue in issues:
+        if not (isinstance(issue, dict) and issue.get("quote") in script):
+            continue
+        sentence = next((s for s in sentences if issue["quote"] in s), "")
+        if protected and any(p in sentence.casefold() for p in protected):
+            continue  # вместе с предложением потеряем объект списка
+        quotes.append(issue["quote"])
+    if not quotes:
+        return script.strip(), []
     kept, removed = [], []
     for sentence in sentences:
         matched = [quote for quote in quotes if quote in sentence]
@@ -561,7 +571,9 @@ def review_script(subject, script, return_details=False, source_urls=None):
         source_urls = research_sources(subject)
     prompt = (
         f"Тема: «{subject}».\nТекст озвучки:\n«{script}»\n"
-        "Проверь достоверность, а не стиль. Проверяй конкретные утверждения "
+        "Проверь достоверность, а не стиль. Грамматические, пунктуационные и "
+        "стилистические замечания не блокируют сценарий; если они полезны для "
+        "озвучки, помести их в notes. Проверяй конкретные утверждения "
         "по приложенным прямым источникам через URL context. Не считай собственное "
         "сомнение доказательством ошибки: спорную интерпретацию без надёжного "
         "источника не выноси в блокирующие замечания. Проверь имена, даты, числа, "
@@ -744,7 +756,8 @@ def make_script(subject, style, kind="shorts", log=print):
                       "\n".join(f"- {x}" for x in last_issues))
         surgical_edit = not review_failed
         if not review_failed:
-            cleaned, removed = _remove_rejected_sentences(text, issues)
+            cleaned, removed = _remove_rejected_sentences(
+                text, issues, protected=list_items)
             if removed:
                 cleaned_count = len(cleaned.split())
                 if cleaned_count < min_words:
