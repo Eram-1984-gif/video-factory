@@ -203,7 +203,39 @@ class ContentQualityTests(unittest.TestCase):
             result = gemini.make_scene_plan(script, 50, log=lambda _m: None)
         self.assertEqual(len(result), 4)
         self.assertEqual(call.call_count, 2)
-        self.assertIn("получилось 1 объектов вместо 2", prompts[1])
+        self.assertIn("списку из 2 объектов", prompts[1])
+        self.assertIn('"Ворон"', prompts[1])
+
+    def test_scene_plan_accepts_shortened_item_name(self):
+        # Сокращённое «Стэнли» в сцене засчитывает «отель Стэнли» из списка,
+        # потому что само содержится в названии объекта (падение Funny:
+        # «выделено 2 объектов вместо 2 либо изменены их названия»).
+        scenes = [
+            {"text": "Вступление", "queries": ["film set"], "must_tags": ["film"], "item": ""},
+            {"text": "История семьи Торренс", "queries": ["family winter"], "must_tags": ["family"], "item": "семьёй Торренс"},
+            {"text": "Номер в отеле", "queries": ["hotel corridor"], "must_tags": ["hotel"], "item": "Стэнли"},
+            {"text": "Финал", "queries": ["cinema"], "must_tags": ["cinema"], "item": ""},
+        ]
+        structured = gemini.ScriptText(
+            "Вступление. История семьи Торренс. Номер в отеле Стэнли. Финал.",
+            2, ["семья Торренс", "отель Стэнли"])
+        with patch.object(gemini, "_call", return_value=json.dumps(scenes, ensure_ascii=False)):
+            result = gemini.make_scene_plan(structured, 50, log=lambda _m: None)
+        self.assertEqual(len(result), 4)
+
+    def test_scene_plan_rejects_fully_substituted_item_names(self):
+        scenes = [
+            {"text": "Вступление", "queries": ["film set"], "must_tags": ["film"], "item": ""},
+            {"text": "История семьи Торренс", "queries": ["family winter"], "must_tags": ["family"], "item": "компания друзей"},
+            {"text": "Номер в отеле", "queries": ["hotel corridor"], "must_tags": ["hotel"], "item": "башня"},
+            {"text": "Финал", "queries": ["cinema"], "must_tags": ["cinema"], "item": ""},
+        ]
+        structured = gemini.ScriptText(
+            "Вступление. История семьи Торренс. Номер в отеле Стэнли. Финал.",
+            2, ["семья Торренс", "отель Стэнли"])
+        with patch.object(gemini, "_call", return_value=json.dumps(scenes, ensure_ascii=False)):
+            self.assertEqual(gemini.make_scene_plan(structured, 50,
+                                                    log=lambda _m: None), [])
 
     def test_scene_plan_gives_up_after_second_mismatch(self):
         script = "Два фильма. Первый — «Ворон». Второй — «Рассвет». Финал."
