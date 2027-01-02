@@ -1015,20 +1015,30 @@ def make_scene_plan(script, audio_seconds, log=print):
                 items = [s["item"] for s in scenes if s["item"]]
                 unique = {re.sub(r"[^\w]+", "", item, flags=re.UNICODE).casefold()
                           for item in items}
-                # Названия сопоставляются с учётом склонения: «отеле Стэнли»
-                # в сцене засчитывает «отель Стэнли» из проверенного списка.
-                covered = all(
-                    any(_item_in_text(expected, item) for item in items)
-                    for expected in expected_items)
+                # Названия сопоставляются с учётом склонения в обе стороны:
+                # «отеле Стэнли» в сцене засчитывает «отель Стэнли» из списка,
+                # а сокращение «Стэнли» засчитывается, пока оно само содержится
+                # в названии объекта. Полная подмена названия отклоняется.
+                def _matches(expected, item):
+                    return (_item_in_text(expected, item)
+                            or _item_in_text(item, expected))
+                unmatched = [expected for expected in expected_items
+                             if not any(_matches(expected, item)
+                                        for item in items)]
                 if (len(items) != expected_count or len(unique) != expected_count
-                        or (expected_items and not covered)):
+                        or unmatched):
                     log(f"План сцен отклонён: выделено {len(unique)} объектов вместо "
-                        f"{expected_count} либо изменены их названия")
+                        f"{expected_count} либо изменены их названия "
+                        f"(в сценах: {items})")
                     feedback = (
-                        f"\nВ прошлом ответе получилось {len(unique)} объектов вместо "
-                        f"{expected_count}. Каждый из {expected_count} объектов текста "
-                        "обязан получить отдельную сцену с заполненным item; не объединяй "
-                        "и не пропускай объекты, названия копируй из текста.")
+                        "\nВ прошлом ответе в поле item оказались названия: "
+                        + json.dumps(items, ensure_ascii=False)
+                        + f". Это не соответствует списку из {expected_count} "
+                        "объектов: "
+                        + json.dumps(expected_items, ensure_ascii=False)
+                        + ". Каждый объект списка обязан получить отдельную сцену "
+                        "с заполненным item; не объединяй и не пропускай объекты, "
+                        "названия в item копируй из текста дословно.")
                     continue
             for s in scenes:
                 s["duration"] = max(2.5, audio_seconds * s["words"] / total_words)
