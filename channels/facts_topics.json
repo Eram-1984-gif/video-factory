@@ -184,7 +184,8 @@
       "id": "sci-002",
       "category": "science",
       "subject": "Почему мы видим сны: 5 научных теорий",
-      "used": false
+      "used": true,
+      "used_at": "2027-01-02 12:24"
     },
     {
       "id": "sci-003",
